@@ -30,6 +30,8 @@ internal class RecordingServer {
     @Volatile
     var chooseData: JSONArray = JSONArray()
 
+    @Volatile var eventStatus: Int = 200
+
     val url = "http://127.0.0.1:${serverSocket.localPort}"
 
     val recorded: List<Request> get() = requests.toList()
@@ -101,7 +103,7 @@ internal class RecordingServer {
             val bytes = answer.toString().toByteArray()
             it.getOutputStream().apply {
                 write(
-                    ("HTTP/1.1 200 OK\r\n" +
+                    ("HTTP/1.1 ${if (path.endsWith("/event")) eventStatus else 200} Fixture\r\n" +
                             "Content-Type: application/json\r\n" +
                             "Content-Length: ${bytes.size}\r\n" +
                             "Connection: close\r\n\r\n").toByteArray()

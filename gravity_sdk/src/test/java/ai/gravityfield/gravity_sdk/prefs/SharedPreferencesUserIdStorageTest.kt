@@ -13,26 +13,46 @@ class SharedPreferencesUserIdStorageTest {
     /** Models Android commitToMemory(): a failed commit still applies the value in this process. */
     private class Preferences(var uid: Any? = "stored", var accepted: Boolean = true) {
         var readFailure: RuntimeException? = null
+        var lifetime: Any? = null
+        val commits = mutableListOf<Pair<Any?, Any?>>()
         val delegate: SharedPreferences
         init {
             var pending: Any? = uid
+            var pendingLifetime: Any? = lifetime
             lateinit var editor: SharedPreferences.Editor
             editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) { _, method, args ->
                 when (method.name) {
-                    "putString" -> { assertEquals("gravity_user_id", args!![0]); pending = args[1] as String?; editor }
-                    "remove" -> { assertEquals("gravity_user_id", args!![0]); pending = null; editor }
-                    "commit" -> { uid = pending; accepted }
-                    "apply" -> { uid = pending; null }
+                    "putString" -> {
+                        when (args!![0]) {
+                            "gravity_user_id" -> pending = args[1] as String?
+                            "gravity_event_identity_lifetime" -> pendingLifetime = args[1] as String?
+                            else -> throw AssertionError(args[0])
+                        }
+                        editor
+                    }
+                    "remove" -> {
+                        when (args!![0]) {
+                            "gravity_user_id" -> pending = null
+                            "gravity_event_identity_lifetime" -> pendingLifetime = null
+                            else -> throw AssertionError(args[0])
+                        }
+                        editor
+                    }
+                    "commit" -> { uid = pending; lifetime = pendingLifetime; commits += uid to lifetime; accepted }
+                    "apply" -> { uid = pending; lifetime = pendingLifetime; null }
                     else -> throw AssertionError(method.name)
                 }
             } as SharedPreferences.Editor
             delegate = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
                 when (method.name) {
-                    "edit" -> { pending = uid; editor }
+                    "edit" -> { pending = uid; pendingLifetime = lifetime; editor }
                     "getString" -> {
-                        assertEquals("gravity_user_id", args!![0])
                         readFailure?.let { throw it }
-                        uid
+                        when (args!![0]) {
+                            "gravity_user_id" -> uid
+                            "gravity_event_identity_lifetime" -> lifetime
+                            else -> throw AssertionError(args[0])
+                        }
                     }
                     else -> throw AssertionError(method.name)
                 }
@@ -93,4 +113,49 @@ class SharedPreferencesUserIdStorageTest {
             null
         }
     }
+    @Test fun identityAndLifetimeChangeInOneCommitAndOrdinaryUidSavePreservesLifetime() {
+        val preferences = Preferences().apply { lifetime = "old" }
+        val storage = SharedPreferencesUserIdStorage(preferences.delegate)
+        storage.changeIdentity("restored", "next")
+        assertEquals(listOf("restored" to "next"), preferences.commits)
+        storage.write("server")
+        assertEquals("next", SharedPreferencesUserIdStorage(preferences.delegate).readEventLifetime())
+        storage.changeIdentity(null, "reset")
+        assertNull(storage.read())
+        assertEquals("reset", storage.readEventLifetime())
+    }
+
+    @Test fun refusedAtomicIdentityChangeRollsBackBothAppliedValues() {
+        val preferences = Preferences(accepted = false).apply { lifetime = "old" }
+        val storage = SharedPreferencesUserIdStorage(preferences.delegate)
+        try { storage.changeIdentity("later", "next"); fail("refused commit succeeded") } catch (_: IOException) { }
+        assertEquals(listOf("later" to "next"), preferences.commits)
+        val reopened = SharedPreferencesUserIdStorage(preferences.delegate)
+        assertEquals("stored", reopened.read())
+        assertEquals("old", reopened.readEventLifetime())
+    }
+
+    @Test fun atomicIdentityRefusalsExposeTheSameFailureAsExistingUidOperations() {
+        for (restored in listOf<String?>(null, "later")) {
+            fun refusal(atomic: Boolean): Exception {
+                val preferences = Preferences(accepted = false).apply { lifetime = "old" }
+                val storage = SharedPreferencesUserIdStorage(preferences.delegate)
+                try {
+                    if (atomic) storage.changeIdentity(restored, "next")
+                    else if (restored == null) storage.remove() else storage.write(restored)
+                    fail("refused operation unexpectedly succeeded")
+                } catch (error: IOException) {
+                    assertEquals("stored", storage.read())
+                    assertEquals("old", storage.readEventLifetime())
+                    return error
+                }
+                throw AssertionError("unreachable")
+            }
+            val existing = refusal(false)
+            val withQueue = refusal(true)
+            assertEquals(existing.javaClass, withQueue.javaClass)
+            assertEquals(existing.message, withQueue.message)
+        }
+    }
+
 }

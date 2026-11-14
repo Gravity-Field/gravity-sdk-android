@@ -10,6 +10,12 @@ internal interface UserIdStorage {
     fun read(): String?
     fun write(uid: String)
     fun remove()
+    fun readEventLifetime(): String? = null
+    fun writeEventLifetime(token: String) = Unit
+    fun changeIdentity(uid: String?, token: String) {
+        writeEventLifetime(token)
+        if (uid == null) remove() else write(uid)
+    }
 }
 
 /** State transitions never wait for disk; an independent IO queue orders all storage access. */
@@ -23,6 +29,10 @@ internal class SessionManager(
         val identityVersion: Long,
         val knownUser: User?,
         internal val storedUid: Deferred<String?>? = null,
+        internal val eventIdentity: EventIdentity? = null,
+    )
+    data class EventIdentity internal constructor(
+        val token: Deferred<String?>, val process: String, val version: Long,
     )
     class Change internal constructor(internal val completion: Deferred<Unit>) {
         suspend fun await() = completion.await()
@@ -32,6 +42,10 @@ internal class SessionManager(
     private val storageScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var storageTail: Deferred<*>? = null
     private var loading: Pair<Long, Deferred<String?>>? = null
+    var onEventLifetimeFailure: (Exception) -> Unit = {}
+    private val eventProcess = java.util.UUID.randomUUID().toString()
+    private var eventVersion = 0L
+    private var eventLifetime: Deferred<String?>? = null
     private var generation = 0L
     private var identityVersion = 0L
     private var identityChanged = CompletableDeferred<Unit>()
@@ -48,8 +62,56 @@ internal class SessionManager(
     val customUser: User? get() = synchronized(lock) { custom }
     fun snapshot(): Request = synchronized(lock) {
         Request(generation, custom, identityVersion, custom ?: uid?.let { User(uid = it, ses = ses) },
-            if (!loaded && custom == null && initialization == null) storedRead(generation) else null)
+            if (!loaded && custom == null && initialization == null) storedRead(generation) else null,
+            eventIdentityLocked())
     }
+    private fun eventIdentityLocked(): EventIdentity {
+        val token = eventLifetime ?: enqueue {
+            try {
+                storage.readEventLifetime() ?: java.util.UUID.randomUUID().toString().also(storage::writeEventLifetime)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                try { onEventLifetimeFailure(error) } catch (_: Exception) { }
+                null // Without a durable marker, unresolved events remain anonymous.
+            }
+        }.also { eventLifetime = it }
+        return EventIdentity(token, eventProcess, eventVersion)
+    }
+
+    private fun matchesEventIdentity(identity: EventIdentity, token: String?, process: String?, version: Long, actual: String?): Boolean =
+        token != null && token == actual && eventLifetime === identity.token &&
+            (process != eventProcess || version == eventVersion)
+
+    suspend fun matchesEventIdentity(token: String?, process: String?, version: Long): Boolean {
+        val identity = synchronized(lock) { eventIdentityLocked() }
+        val actual = identity.token.await()
+        return synchronized(lock) { matchesEventIdentity(identity, token, process, version, actual) }
+    }
+
+    /** Binding writes and reset/restore commits are ordered on the SAME storage queue. */
+    suspend fun <T> withEventIdentity(token: String?, process: String?, version: Long, operation: (Boolean, Boolean) -> T): T {
+        val task = synchronized(lock) {
+            val identity = eventIdentityLocked()
+            enqueue {
+                val actual = identity.token.await()
+                val (matches, terminal) = synchronized(lock) {
+                    // RAM invalidation/failed writes do not prove that disk changed lifetimes.
+                    val durableMismatch = actual != null && token != actual
+                    matchesEventIdentity(identity, token, process, version, actual) to
+                        (token == null || durableMismatch)
+                }
+                operation(matches, terminal)
+            }
+        }
+        // The caller holds the outbox mutex until its independent storage operation finishes.
+        return withContext(NonCancellable) { task.await() }
+    }
+
+    // Content/custom changes invalidate deferred binding, but never alter acquire()'s live-event ownership.
+    fun isEventIdentityCurrent(request: Request): Boolean = synchronized(lock) {
+        request.eventIdentity?.let { it.token === eventLifetime && it.process == eventProcess && it.version == eventVersion } == true
+    }
+
     fun isCurrent(request: Request): Boolean = synchronized(lock) { current(request) }
     private fun current(request: Request) = request.identityVersion == identityVersion
     fun setUserIdListener(listener: ((String?) -> Unit)?) = synchronized(lock) { this.listener = listener }
@@ -124,7 +186,11 @@ internal class SessionManager(
 
     fun setUser(userId: String, sessionId: String) = synchronized(lock) {
         val next = User(custom = userId, ses = sessionId)
-        if (custom != next) { custom = next; changeContentIdentity().complete(Unit) }
+        if (custom != next) {
+            if (custom?.custom != userId) eventVersion++
+            custom = next
+            changeContentIdentity().complete(Unit)
+        }
     }
 
     /** Every SDK initialization replaces content ownership, including anonymous sessions. */
@@ -165,6 +231,10 @@ internal class SessionManager(
         val known = uid ?: notifiedUid
         val deferredStorage = !storage.isReady
         generation++
+        eventVersion++
+        val nextLifetime = java.util.UUID.randomUUID().toString()
+        val lifetimeCommit = CompletableDeferred<String?>()
+        eventLifetime = lifetimeCommit
         val captured = generation
         val changed = changeContentIdentity()
         val previousGate = initialization
@@ -187,11 +257,16 @@ internal class SessionManager(
             try {
                 previous = storage.read()
                 readSucceeded = true
-                if (restored == null) storage.remove() else storage.write(restored)
+                storage.changeIdentity(restored, nextLifetime)
+                lifetimeCommit.complete(nextLifetime)
+                Unit
             } catch (e: Exception) {
                 failure = e
+                try { onEventLifetimeFailure(e) } catch (_: Exception) { }
                 throw e
             } finally {
+                // A refused atomic identity commit cannot authorize binding to a later UID.
+                lifetimeCommit.complete(null)
                 synchronized(lock) {
                     if (previous != null) reset?.previousUid = previous
                     if (generation == captured) {
@@ -281,24 +356,54 @@ internal class SessionManager(
         }
     }
 
-    private suspend fun saveUser(lease: Lease, user: User?) {
+    private suspend fun saveUser(lease: Lease, user: User?, canAdopt: () -> Boolean) {
         if (lease.user.custom != null || user == null) return
         val task = synchronized(lock) {
-            if (lease.generation != generation) return
+            if (lease.generation != generation || !canAdopt()) return
             enqueue {
-                if (synchronized(lock) { lease.generation != generation }) return@enqueue
+                val lifetime = synchronized(lock) {
+                    if (lease.generation != generation || !canAdopt()) return@enqueue
+                    eventLifetime
+                }
                 val received = user.uid?.takeIf { it.isNotEmpty() }
                 val write = received != null && synchronized(lock) { received != uid || !onDisk }
+                val previousUid = synchronized(lock) { uid }
                 var written = true
-                if (write) {
+                var repaired = false
+                if (received != null && lifetime != null && lifetime.await() == null) {
+                    try {
+                        val replacement = java.util.UUID.randomUUID().toString()
+                        // A recovered marker and its UID become durable in one transaction.
+                        storage.changeIdentity(received, replacement)
+                        repaired = true
+                        synchronized(lock) {
+                            if (lease.generation == generation && canAdopt() && eventLifetime === lifetime)
+                                eventLifetime = CompletableDeferred(replacement)
+                        }
+                    } catch (error: Exception) {
+                        // Marker repair must not refuse an otherwise successful ordinary UID save.
+                        try { onEventLifetimeFailure(error) } catch (_: Exception) { }
+                    }
+                }
+                if (write && !repaired) {
                     try { storage.write(received!!) }
                     catch (e: Exception) {
                         written = false
                         try { onStorageFailure(e) } catch (_: Exception) { }
                     }
                 }
+                if (write && !repaired && written && !canAdopt()) {
+                    // A custom change can land during synchronous disk IO. Revert this rejected
+                    // response before releasing the ordered storage queue; later reset/restore
+                    // transactions then commit normally, and RAM/disk keep the same owner.
+                    try {
+                        if (previousUid == null) storage.remove() else storage.write(previousUid)
+                    } catch (error: Exception) {
+                        try { onStorageFailure(error) } catch (_: Exception) { }
+                    }
+                }
                 synchronized(lock) {
-                    if (lease.generation == generation) {
+                    if (lease.generation == generation && canAdopt()) {
                         ses = user.ses ?: ses
                         if (received != null) {
                             uid = received
@@ -319,12 +424,13 @@ internal class SessionManager(
         request: Request,
         serverUser: (T) -> User?,
         deliverAlways: Boolean = false,
+        canAdopt: () -> Boolean = { true },
         send: suspend (User) -> T?,
     ): T? {
         val lease = acquire(request, deliverAlways) ?: return null
         try {
             val response = send(lease.user) ?: return null
-            saveUser(lease, serverUser(response))
+            saveUser(lease, serverUser(response), canAdopt)
             return synchronized(lock) { if (current(request)) response else null }
         } finally {
             synchronized(lock) {

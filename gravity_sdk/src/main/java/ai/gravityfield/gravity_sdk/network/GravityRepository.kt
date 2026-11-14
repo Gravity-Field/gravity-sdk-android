@@ -39,11 +39,21 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.ClassDiscriminatorMode
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import org.json.JSONArray
 import org.json.JSONObject
+import ai.gravityfield.gravity_sdk.outbox.EventDeliveryContext
+import kotlin.coroutines.coroutineContext
+import ai.gravityfield.gravity_sdk.outbox.EventOwner
+import ai.gravityfield.gravity_sdk.outbox.hasUserIdentity
+import ai.gravityfield.gravity_sdk.outbox.EventReservation
+import ai.gravityfield.gravity_sdk.outbox.EventSubmission
+import ai.gravityfield.gravity_sdk.outbox.QueuedEvent
+import ai.gravityfield.gravity_sdk.outbox.EventDeliveryResponse
+import io.ktor.http.content.TextContent
 import java.util.Date
 
 private const val BASE_URL = "https://evs-01.gravityfield.ai/v2"
@@ -59,11 +69,14 @@ internal class GravityRepository(
     private val endpoint: () -> String = { GravitySDK.instance.proxyUrl ?: BASE_URL },
     private val suppliedErrorClient: HttpClient? = null,
     private val errorReportLimiter: ErrorReportLimiter = ErrorReportLimiter(),
+    private val errorEndpoint: () -> String = { "https://sdk-sentry.gravityfield.ai/error" },
 ) {
 
     companion object {
         val sessionManager = SessionManager(Prefs) {
             Logger.e(TAG, "Cannot persist server UID: ${it.message}", it)
+        }.apply {
+            onEventLifetimeFailure = { Logger.e(TAG, "Event identity lifetime unavailable: ${it.javaClass.simpleName}", sendToBack = false) }
         }
         private val _instance by lazy { GravityRepository() }
 
@@ -92,6 +105,12 @@ internal class GravityRepository(
 
                 if (auth) {
                     install(createAuthInterceptor())
+                    install(createClientPlugin("EventQueueWake") {
+                        onResponse { response ->
+                            if (response.status.value in 200..299)
+                                GravitySDK.initializedInstanceOrNull?.wakeEventQueue()
+                        }
+                    })
                 }
 
                 install(HttpTimeout) {
@@ -122,6 +141,7 @@ internal class GravityRepository(
         classDiscriminatorMode = ClassDiscriminatorMode.NONE
     }
 
+    private val usesSdkEventQueue = suppliedClient == null && sessions === sessionManager
     private val client = suppliedClient ?: createHttpClient(json, auth = true)
     private val errorReportingClient by lazy { suppliedErrorClient ?: createHttpClient(json, auth = false) }
 
@@ -170,6 +190,9 @@ internal class GravityRepository(
         options: Options,
         identity: SessionManager.Request,
     ): CampaignIdsResponse? {
+        val captured = coroutineContext[EventDeliveryContext]
+        val eventDelivery = if (captured != null) captured.submission else prepareEventDelivery()
+        if (eventDelivery != null) return eventWithQueue(events, raisedAt, pageContext, options, identity, eventDelivery)
         return try {
             sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
                 val jsonBody = buildJsonObject {
@@ -375,7 +398,7 @@ internal class GravityRepository(
                 platform = DeviceUtils.getPlatformVersion() ?: "",
                 stacktrace = admitted.stacktrace,
             )
-            errorReportingClient.post("https://sdk-sentry.gravityfield.ai/error") {
+            errorReportingClient.post(errorEndpoint()) {
                 expectSuccess = true
                 setBody(json.encodeToJsonElement(logMessage))
             }.body<String>()
@@ -390,6 +413,102 @@ internal class GravityRepository(
     }
 
     internal fun userForRequest(customerUser: User?): User = sessions.userForRequest(customerUser)
+
+    internal suspend fun eventWithQueue(
+        events: List<TriggerEvent>, raisedAt: Date, pageContext: PageContext, options: Options,
+        identity: SessionManager.Request, delivery: EventSubmission,
+    ): CampaignIdsResponse? {
+        var reservation: EventReservation? = null
+        try {
+            if (!delivery.isCurrent()) return null
+            val originalUser = identity.storedUid?.await()?.let { User(uid = it) } ?: identity.knownUser ?: User()
+            val originalBody = buildJsonObject {
+                put("sec", json.encodeToJsonElement(delivery.section))
+                put("device", json.encodeToJsonElement(device()))
+                put("data", encodeEvents(json, events, raisedAt))
+                put("user", json.encodeToJsonElement(originalUser))
+                put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
+                put("options", json.encodeToJsonElement(options))
+            }
+            val lifetime = identity.eventIdentity
+            val owner = lifetime?.let { EventOwner(it.token.await(), it.process, it.version) }
+            reservation = delivery.queue.reserve(originalBody.toString(), delivery.url, raisedAt.time, delivery.epoch, owner)
+            if (!delivery.isCurrent()) return null
+            return sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
+                if (!delivery.isCurrent()) return@execute null
+                // acquire() already implements main's live ownership: freeze known owners only.
+                val body = JsonObject(originalBody + ("user" to json.encodeToJsonElement(requestUser))).toString()
+                val raw = reservation?.let { delivery.queue.sendReserved(it, body) }
+                    ?: if (reservation == null) delivery.queue.submit(body, delivery.url, raisedAt.time, delivery.epoch, owner) else null
+                raw?.let { parseCampaignIdsResponse(it) }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            Logger.e(TAG, "Event delivery failed: ${error.javaClass.simpleName}", sendToBack = false)
+            return null
+        } finally { reservation?.let { delivery.queue.release(it) } }
+    }
+
+    internal fun reportEventQueueFailure(error: Exception): kotlinx.coroutines.Job? {
+        val message = when (error) {
+            is ai.gravityfield.gravity_sdk.outbox.EventHttpFailure -> "Event queue delivery failed: HTTP ${error.status}"
+            is ai.gravityfield.gravity_sdk.outbox.EventQueueDrop -> "Event queue dropped events: ${error.reason}"
+            is ai.gravityfield.gravity_sdk.outbox.CorruptEventQueue -> "Event queue unreadable data reset"
+            else -> "Event queue storage/delivery failed: ${error.javaClass.simpleName}"
+        }
+        val local = if (error is ai.gravityfield.gravity_sdk.outbox.EventQueueDrop)
+            "$message (count ${error.count})" else message
+        Logger.e(TAG, local, sendToBack = false)
+        // Stable text deduplicates retries/batches; counts stay useful in local logs.
+        return Logger.report { sendErrorMessage("[$TAG] $message", "") }
+    }
+
+    internal fun prepareEventDelivery(): EventSubmission? {
+        if (!usesSdkEventQueue) return null
+        val sdk = GravitySDK.initializedInstanceOrNull ?: return null
+        val queue = sdk.eventOutbox
+        return EventSubmission(queue, queue.epoch, sdk.section, "${sdk.proxyUrl ?: BASE_URL}$EVENT")
+    }
+
+    internal suspend fun sendDeferredEvent(
+        entry: QueuedEvent, apiKey: String, resolve: suspend (String) -> QueuedEvent?,
+    ): EventDeliveryResponse? {
+        if (entry.hasUserIdentity() || entry.finalAnonymous ||
+            !sessions.matchesEventIdentity(entry.identityLifetime, entry.identityProcess, entry.identityVersion)) {
+            return resolve(entry.body)?.let { sendQueuedEvent(it, apiKey) }
+        }
+        val request = sessions.snapshot()
+        var delivered: EventDeliveryResponse? = null
+        sessions.execute(request, {
+            if (sessions.isEventIdentityCurrent(request)) it.user else null
+        }, deliverAlways = true, canAdopt = { sessions.isEventIdentityCurrent(request) }) { user ->
+            val original = json.parseToJsonElement(entry.body) as JsonObject
+            val proposed = JsonObject(original + ("user" to json.encodeToJsonElement(user))).toString()
+            val resolved = resolve(proposed) ?: return@execute null
+            val response = sendQueuedEvent(resolved, apiKey)
+            delivered = response
+            val serverUser = if (response.status in 200..299 && !resolved.finalAnonymous &&
+                sessions.isEventIdentityCurrent(request)) runCatching {
+                @Suppress("UNCHECKED_CAST")
+                (JSONObject(response.body).toMap()["user"] as? Map<String, Any?>)?.let(User::fromJson)
+            }.getOrNull() else null
+            DeferredEventDelivery(response, serverUser)
+        }
+        return delivered
+    }
+
+    private data class DeferredEventDelivery(val response: EventDeliveryResponse, val user: User?)
+
+    internal suspend fun sendQueuedEvent(entry: QueuedEvent, apiKey: String): EventDeliveryResponse {
+        val uri = java.net.URI(entry.url)
+        require(uri.scheme?.lowercase() in listOf("http", "https") && uri.host != null) { "Invalid event endpoint" }
+        val response = client.post(entry.url) {
+            expectSuccess = false
+            header("Authorization", "Bearer $apiKey")
+            setBody(TextContent(entry.body, ContentType.Application.Json))
+        }
+        return EventDeliveryResponse(response.status.value, response.body<String>())
+    }
 
     private fun mixPageContextAttributes(pageContext: PageContext): PageContext {
         val attributes = pageContext.attributes.toMutableMap()

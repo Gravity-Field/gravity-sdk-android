@@ -1,5 +1,7 @@
 package ai.gravityfield.gravity_sdk
 
+import ai.gravityfield.gravity_sdk.outbox.EventDeliveryContext
+import ai.gravityfield.gravity_sdk.outbox.EventSubmission
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.prefs.Prefs
 import ai.gravityfield.gravity_sdk.extensions.conditional
@@ -138,6 +140,9 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
+import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
+import ai.gravityfield.gravity_sdk.outbox.EventOutbox
+import ai.gravityfield.gravity_sdk.outbox.FileEventQueueStore
 import java.util.Date
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
@@ -184,6 +189,7 @@ class GravitySDK private constructor(
         private val trackingSettingsLock = Any()
         private var fetchContentOnTrack = true
         private var contentTimeoutMillis = 10_000L
+        @Volatile private var configuredOfflineQueue = OfflineQueueSettings()
         private val userIdListenerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
         /** UID methods are available before [initialize]; storage calls await its Context. */
@@ -193,6 +199,9 @@ class GravitySDK private constructor(
         /** Whether [initialize] has configured the SDK; a user-ID-only placeholder is not initialized. */
         val isInitialized: Boolean
             get() = _instance != null
+
+        internal val initializedInstanceOrNull: GravitySDK?
+            get() = _instance
 
         // Inline placements can be composed before the host has configured the SDK.
         internal suspend fun awaitInitializedInstance(): GravitySDK =
@@ -231,6 +240,7 @@ class GravitySDK private constructor(
             GravityRepository.sessionManager.initialize()
             _instance?.presentationGate?.reset()
             _instance?.stopDeliveryRuntime()
+            _instance?.stopEventQueueRuntime()
             _instance = GravitySDK(
                 apiKey,
                 section,
@@ -242,6 +252,7 @@ class GravitySDK private constructor(
                 context.applicationContext,
             )
             _instance?.startDeliveryRuntime()
+            _instance?.startEventQueueRuntime()
             initializedInstances.value = _instance
         }
 
@@ -274,6 +285,78 @@ class GravitySDK private constructor(
             onCorrupt = { Logger.e(TAG, "Discarding unreadable WRIMP queue: ${it.message}", it, sendToBack = false) },
         )
     }
+    internal val eventOutbox by lazy {
+        EventOutbox.open(applicationContext.applicationInfo.dataDir + ":" + queueFileName) {
+            EventOutbox(
+                FileEventQueueStore(fileProvider = { File(applicationContext.noBackupFilesDir, "gravity-events/$queueFileName.json") },
+                    maxAgeMillis = { configuredOfflineQueue.maxAgeMillis }),
+                settings = { configuredOfflineQueue },
+                send = { repository.sendQueuedEvent(it, apiKey) },
+                withIdentity = { entry, action ->
+                    sessions.withEventIdentity(entry.identityLifetime, entry.identityProcess, entry.identityVersion, action)
+                },
+                replay = { entry, resolve -> repository.sendDeferredEvent(entry, apiKey, resolve) },
+                onError = { repository.reportEventQueueFailure(it) },
+            )
+        }
+    }
+    private val eventQueueScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val startedEventQueueActivities = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<Activity, Boolean>(),
+    )
+    private var eventQueueHasObservedActivity = false
+    private val foregroundCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) {}
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityStarted(activity: Activity) {
+            val foreground = synchronized(startedEventQueueActivities) {
+                val wasEmpty = startedEventQueueActivities.isEmpty()
+                val added = startedEventQueueActivities.add(activity)
+                // Worker startup already drains the initial foreground. Navigation between
+                // started Activities (and repeated resumes) must preserve the retry pause.
+                val returned = added && wasEmpty && eventQueueHasObservedActivity
+                eventQueueHasObservedActivity = true
+                returned
+            }
+            if (foreground) eventOutbox.onForeground()
+        }
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {
+            synchronized(startedEventQueueActivities) {
+                // SDK initialization can occur after an Activity's start callback.
+                eventQueueHasObservedActivity = true
+                startedEventQueueActivities.remove(activity)
+            }
+        }
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+    }
+    private fun startEventQueueRuntime() {
+        (applicationContext as? Application)?.registerActivityLifecycleCallbacks(foregroundCallbacks)
+        eventOutbox.start(eventQueueScope)
+    }
+    private fun stopEventQueueRuntime() {
+        (applicationContext as? Application)?.unregisterActivityLifecycleCallbacks(foregroundCallbacks)
+        synchronized(startedEventQueueActivities) { startedEventQueueActivities.clear() }
+        eventQueueScope.cancel()
+    }
+    internal fun wakeEventQueue() { eventOutbox.onRequestSucceeded() }
+
+    var offlineQueueSettings: OfflineQueueSettings
+        get() = configuredOfflineQueue
+        set(value) {
+            configuredOfflineQueue = value
+            _instance?.eventOutbox?.onSettingsChanged()
+        }
+
+    /** Retries queued /event requests for this configuration; delayed responses never present content. */
+    suspend fun flushQueue() { requireInitialized(); eventOutbox.flush() }
+
+    /** Drops queued /event bodies for this configuration; resetUser keeps them. Already dispatched responses are ignored. */
+    suspend fun clearQueue() { requireInitialized(); eventOutbox.clear() }
+
+    suspend fun getPendingDeliveries(): Int { requireInitialized(); return eventOutbox.pendingCount() }
+
     private fun currentIdentity(): String? = identity(GravityRepository.instance.userForRequest(user))
     private fun identity(user: User): String = user.custom?.let { "custom:$it" } ?: user.uid?.let { "uid:$it" }
         ?: VisibleImpressionStore.ANONYMOUS_IDENTITY
@@ -297,7 +380,10 @@ class GravitySDK private constructor(
         applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { resumeVisibleImpressions() }
+        override fun onAvailable(network: Network) {
+            resumeVisibleImpressions()
+            wakeEventQueue()
+        }
     }
     private fun resumeVisibleImpressions() {
         deliveryWake.trySend(Unit)
@@ -550,9 +636,10 @@ class GravitySDK private constructor(
     ) {
         requireInitialized()
         // The event happened now; events without their own eventTime are sent with it
+        val eventDelivery = repository.prepareEventDelivery()
         val raisedAt = Date()
         val (request, currentUser, revision) = automaticRequest(pageContext, false)
-        ioScope.launch {
+        ioScope.launch(EventDeliveryContext(eventDelivery)) {
             try {
                 val campaignIdsResponse =
                     repository.event(events, raisedAt, pageContext, options, currentUser) ?: return@launch
@@ -598,6 +685,7 @@ class GravitySDK private constructor(
         val identity: SessionManager.Request,
         val options: Options,
         val contentSettings: ContentSettings,
+        val eventDelivery: EventSubmission?,
     )
 
     private fun isHeadlessCurrent(request: HeadlessRequest): Boolean = presentationGate.scoped {
@@ -613,9 +701,9 @@ class GravitySDK private constructor(
         requireInitialized()
         val snapshot = presentationGate.scoped {
             HeadlessRequest(headlessGeneration, System.nanoTime(),
-                sessions.snapshot(), options, contentSettings)
+                sessions.snapshot(), options, contentSettings, repository.prepareEventDelivery())
         }
-        return withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO + EventDeliveryContext(snapshot.eventDelivery)) {
             try {
                 // Staleness suppresses content only; the visit/event must still be sent.
                 val triggered = track(snapshot) ?: return@withContext null
@@ -713,6 +801,7 @@ class GravitySDK private constructor(
             headlessGeneration++
         }
         presentationGate.reset()
+        stopEventQueueRuntime()
         ioScope.cancel()
         mainScope.cancel()
         presentationLockListener = null

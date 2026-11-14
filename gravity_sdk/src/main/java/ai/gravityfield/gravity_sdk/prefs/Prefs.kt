@@ -27,6 +27,9 @@ internal object Prefs : UserIdStorage {
     override fun read(): String? = userIds.read()
     override fun write(uid: String) = userIds.write(uid)
     override fun remove() = userIds.remove()
+    override fun readEventLifetime() = userIds.readEventLifetime()
+    override fun writeEventLifetime(token: String) = userIds.writeEventLifetime(token)
+    override fun changeIdentity(uid: String?, token: String) = userIds.changeIdentity(uid, token)
 
     fun setDeviceId(uid: String) {
         prefs.putString(keyDeviceId, uid)
