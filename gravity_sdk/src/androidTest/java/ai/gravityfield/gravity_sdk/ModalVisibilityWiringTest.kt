@@ -203,8 +203,14 @@ class ModalVisibilityWiringTest {
         rule.onNodeWithText("Foreground content").performTouchInput {
             swipe(start = center, end = center + Offset(0f, 1200f), durationMillis = 200)
         }
-        rule.waitUntil(3000) { closes.get() == 1 }
+        val swipedAt = rule.mainClock.currentTime
+        rule.waitUntil(3000) {
+            rule.mainClock.advanceTimeBy(100)
+            closes.get() == 1
+        }
+        assertTrue("Dismissal must arrive within the same three-second virtual budget", rule.mainClock.currentTime - swipedAt <= 3000)
         assertEquals(1, impressions.get())
+        rule.onNodeWithText("Foreground content").assertDoesNotExist()
     }
 
     @Test fun missingStepStillHonorsCloseOnClick() {

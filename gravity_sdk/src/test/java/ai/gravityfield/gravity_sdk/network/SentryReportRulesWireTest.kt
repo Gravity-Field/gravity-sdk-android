@@ -100,7 +100,7 @@ class SentryReportRulesWireTest {
             install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
         }.also { closeables += it }
         return GravityRepository(SessionManager(Storage()), http, { "section" },
-            { Device("agent", "device-id", null, null) }, { "https://local.test/v2" })
+            { Device("agent", "device-id", null, null) }, { "https://local.test/v2" }, apiKey = { "key" })
     }
 
     @Test fun chooseNotFoundIsNotReported() = runBlocking {
@@ -109,6 +109,30 @@ class SentryReportRulesWireTest {
         assertNull(repo.chooseByCampaignIdWithDetails("101", Options(), ContentSettings(), pageContext = page))
         assertNull(repo.chooseBySelectorWithDetails("slot", Options(), ContentSettings(), pageContext = page))
         assertNull(repo.chooseByGroup("group", Options(), ContentSettings(), pageContext = page))
+        assertEquals(0, settledReports().size)
+    }
+
+    @Test fun batchedChooseNotFoundAndClientClosedAreNotReported() = runBlocking {
+        reportToLoopback()
+        for (status in listOf(HttpStatusCode.NotFound, HttpStatusCode(499, "Client Closed Request"))) {
+            val repo = mockRepository { respond("BODY", status) }
+            assertNull(repo.chooseBySelector("slot", Options(), ContentSettings(), pageContext = page))
+            assertNull(repo.chooseByCampaignId("101", Options(), ContentSettings(), pageContext = page))
+        }
+        assertEquals(0, settledReports().size)
+    }
+
+    @Test fun batchedChooseConnectionRefusedIsNotReported() = runBlocking {
+        reportToLoopback()
+        val closedPort = ServerSocket(0).use { it.localPort }
+        val http = HttpClient(Android) {
+            defaultRequest { contentType(ContentType.Application.Json) }
+            install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
+        }.also { closeables += it }
+        val sessions = SessionManager(Storage())
+        val repo = GravityRepository(sessions, http, { "section" },
+            { Device("agent", "device-id", null, null) }, { "http://127.0.0.1:$closedPort" }, apiKey = { "key" })
+        assertNull(repo.chooseBySelector("slot", Options(), ContentSettings(), sessions.snapshot(), page))
         assertEquals(0, settledReports().size)
     }
 

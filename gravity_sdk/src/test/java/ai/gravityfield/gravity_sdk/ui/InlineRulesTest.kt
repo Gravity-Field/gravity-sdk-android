@@ -135,10 +135,10 @@ class InlineRulesTest {
             if (path != "/choose") return@HeadlessRecordingServer 200 to "{}"
             bodies += body
             // Keep the outer placement loading, so its loader stays composed until the inner request is sent.
-            when (body.getJSONArray("data").getJSONObject(0).getString("selector")) {
-                "outer" -> innerArrived.await(10, TimeUnit.SECONDS)
-                "inner" -> innerArrived.countDown()
-            }
+            val data = body.getJSONArray("data")
+            val selectors = (0 until data.length()).map { data.getJSONObject(it).getString("selector") }
+            if ("inner" in selectors) innerArrived.countDown()
+            if ("outer" in selectors && "inner" !in selectors) innerArrived.await(10, TimeUnit.SECONDS)
             200 to """{"user":{"uid":"u","ses":"s"},"data":[]}"""
         }
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -174,8 +174,14 @@ class InlineRulesTest {
             }
             activity.get().setContentView(view, ViewGroup.LayoutParams(300, 120))
             activity.visible()
-            withTimeout(10000) { while (bodies.size < 2) pump() }
-            val bySelector = bodies.associateBy { it.getJSONArray("data").getJSONObject(0).getString("selector") }
+            fun items() = bodies.flatMap { body ->
+                val data = body.getJSONArray("data")
+                (0 until data.length()).map { data.getJSONObject(it) }
+            }
+            withTimeout(10000) { while (items().size < 2) pump() }
+            val bySelector = items().associate { item ->
+                item.getString("selector") to JSONObject().put("data", org.json.JSONArray().put(item))
+            }
             assertEquals("1000", ruleTag(bySelector.getValue("outer")))
             assertEquals("plain", ruleTag(bySelector.getValue("inner")))
         } finally {

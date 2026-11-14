@@ -99,6 +99,7 @@ dependencies {
     implementation(gravitySdk.coil.compose)
     implementation(gravitySdk.coil.network)
     testImplementation(gravitySdk.junit)
+    testImplementation(gravitySdk.kotlinx.coroutines.test)
     testImplementation(gravitySdk.robolectric)
     // Real org.json for JVM tests; android.jar only has stubs
     testImplementation(gravitySdk.org.json)
@@ -107,6 +108,7 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation(gravitySdk.androidx.espresso.core)
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation(gravitySdk.kotlinx.coroutines.test)
     androidTestImplementation(platform(gravitySdk.androidx.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.compose.ui:ui-test-manifest")

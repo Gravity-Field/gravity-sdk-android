@@ -65,6 +65,31 @@ class ChooseFailureDiagnosticsTest {
         } finally { http.close() }
     }
 
+    @Test fun batchedMissingCampaignIsLoggedAtInfo() = runBlocking {
+        val http = HttpClient(MockEngine { respond("BODY-SECRET", HttpStatusCode.NotFound) }) {
+            defaultRequest { contentType(ContentType.Application.Json) }
+            install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
+        }
+        try {
+            val sessions = SessionManager(object : UserIdStorage {
+                override fun read() = "uid"
+                override fun write(uid: String) = Unit
+                override fun remove() = Unit
+            })
+            val repository = GravityRepository(sessions, http, { "section" },
+                { Device("agent", "device", null, null) }, { "https://local.test/v2" }, apiKey = { "key" })
+            val page = PageContext(ContextType.OTHER, emptyList(), "test")
+
+            assertNull(repository.chooseBySelector("slot", Options(), ContentSettings(), pageContext = page))
+
+            val logs = ShadowLog.getLogs().filter { "[Repository]" in it.msg }
+            assertFalse("No error-level log for a missing campaign: $logs", logs.any { it.type == Log.ERROR })
+            assertEquals(listOf("[Repository] No campaign for selector slot (HTTP 404)"),
+                logs.filter { "HTTP 404" in it.msg }.map { it.msg })
+            assertTrue(logs.all { it.type == Log.INFO })
+        } finally { http.close() }
+    }
+
     @Test fun chooseHttpErrorsDoNotExposeBodyOrProxyCredentials() = runBlocking {
         for (status in listOf(HttpStatusCode.BadRequest, HttpStatusCode.InternalServerError)) {
             val http = HttpClient(MockEngine { respond("BODY-SECRET", status) }) {

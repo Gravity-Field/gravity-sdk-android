@@ -190,7 +190,12 @@ class ProductsGridParityTest {
         rule.mainClock.advanceTimeBy(1500)
         rule.runOnIdle { assertTrue("Less than half visible", impressions.isEmpty()) }
         rule.runOnIdle { height = 80 }
-        rule.waitUntil(5000) { impressions.contains("slot-2") }
+        val visibleAt = rule.mainClock.currentTime
+        rule.waitUntil(5000) {
+            rule.mainClock.advanceTimeBy(100)
+            impressions.contains("slot-2")
+        }
+        assertTrue("Impression must arrive within the same five-second virtual budget", rule.mainClock.currentTime - visibleAt <= 5000)
         rule.runOnIdle { assertEquals(listOf("slot-2"), impressions.toList()) }
     }
 

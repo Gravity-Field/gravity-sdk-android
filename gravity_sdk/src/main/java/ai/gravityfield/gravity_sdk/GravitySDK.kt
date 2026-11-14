@@ -260,24 +260,31 @@ class GravitySDK private constructor(
             Logger.configure(logLevel)
             Prefs.initialize(context)
             DeviceUtils.initialize(context)
-            GravityRepository.sessionManager.initialize()
+            val chooseRepository = GravityRepository.instance
+            chooseRepository.beginChooseInstanceReplacement()
             val previous = _instance
-            previous?.presentationGate?.reset()
-            previous?.stopDeliveryRuntime()
-            previous?.stopEventQueueRuntime()
-            val sdk = GravitySDK(
-                apiKey,
-                section,
-                gravityEventCallback,
-                productViewBuilder,
-                productFilter,
-                uiSettings,
-                inAppPreparation,
-                context.applicationContext,
-            )
-            // Another key or section has its own queue: the old one stops until it comes back.
-            if (previous != null && previous.queueFileName != sdk.queueFileName) previous.stopEventQueueLoop()
-            _instance = sdk
+            val sdk: GravitySDK
+            try {
+                GravityRepository.sessionManager.initialize()
+                previous?.presentationGate?.reset()
+                previous?.stopDeliveryRuntime()
+                previous?.stopEventQueueRuntime()
+                sdk = GravitySDK(
+                    apiKey,
+                    section,
+                    gravityEventCallback,
+                    productViewBuilder,
+                    productFilter,
+                    uiSettings,
+                    inAppPreparation,
+                    context.applicationContext,
+                )
+                // Another key or section has its own queue: the old one stops until it comes back.
+                if (previous != null && previous.queueFileName != sdk.queueFileName) previous.stopEventQueueLoop()
+                _instance = sdk
+            } finally {
+                chooseRepository.completeChooseInstanceReplacement()
+            }
             sdk.startDeliveryRuntime()
             sdk.startEventQueueRuntime()
             sdk.eventOutbox.routeChanged(sdk.proxyUrl)
@@ -649,12 +656,14 @@ class GravitySDK private constructor(
     fun setUser(userId: String, sessionId: String) {
         requireInitialized()
         presentationGate.scoped {
-            if (user?.custom != userId || user?.ses != sessionId) invalidateUserContent()
+            val changed = user?.custom != userId || user?.ses != sessionId
             sessions.setUser(userId, sessionId)
+            if (changed) invalidateUserContent()
         }
     }
 
     private fun invalidateUserContent() {
+        repository.invalidateChoosePresentation()
         presentationGate.reset()
         presentationRevision.invalidate()
         inlineViewCache.clear()
@@ -714,8 +723,7 @@ class GravitySDK private constructor(
     private fun beginUserChange(change: () -> SessionManager.Change): SessionManager.Change {
         val sdk = _instance ?: return change()
         return sdk.presentationGate.scoped {
-            sdk.invalidateUserContent()
-            change()
+            change().also { sdk.invalidateUserContent() }
         }
     }
 
@@ -906,7 +914,16 @@ class GravitySDK private constructor(
         pageContext: PageContext,
         rules: List<RtRule>?,
     ): ContentResponse? {
-        return getContentBySelectorWithDetails(selector, pageContext, rules)?.data
+        requireInitialized()
+        if (GravitySDK.instance !== this) return null
+        val identity = sessions.snapshot()
+        val config = SdkConfiguration.snapshot
+        val response = repository.chooseBySelector(selector, config.options, config.contentSettings, identity, pageContext, rules) ?: return null
+        return presentationGate.scoped {
+            if (!sessions.isCurrent(identity)) return@scoped null
+            sendContentLoaded(response)
+            response
+        }
     }
 
     /**
@@ -928,6 +945,7 @@ class GravitySDK private constructor(
         rules: List<RtRule>?,
     ): GravityDataResponse<ContentResponse>? {
         requireInitialized()
+        if (GravitySDK.instance !== this) return null
         val identity = sessions.snapshot()
         val config = SdkConfiguration.snapshot
         val response = repository.chooseBySelectorWithDetails(
@@ -952,6 +970,7 @@ class GravitySDK private constructor(
             headlessGeneration++
         }
         presentationGate.reset()
+        if (_instance === this) repository.invalidateChooseInstance()
         stopEventQueueRuntime()
         // A disposed instance that is still the current one ends its queue's loop.
         if (_instance === this) stopEventQueueLoop()
@@ -978,7 +997,7 @@ class GravitySDK private constructor(
             val reservation = presentationGate.reserve(campaignId.campaignId, request) ?: continue
             var shown = false
             try {
-                val result = getContentByCampaignId(campaignId.campaignId, pageContext, currentUser) ?: continue
+                val result = getContentByCampaignId(campaignId.campaignId, pageContext, currentUser, presentation = true) ?: continue
                 val campaign = result.data.firstOrNull() ?: continue
                 val payload = campaign.payload.firstOrNull() ?: continue
                 val content = payload.contents.sortedBy { it.step }.firstOrNull() ?: continue
@@ -1137,8 +1156,17 @@ class GravitySDK private constructor(
         pageContext: PageContext,
         currentUser: SessionManager.Request,
         rules: List<RtRule>? = null,
+        presentation: Boolean = false,
     ): ContentResponse? {
-        return getContentByCampaignIdWithDetails(campaignId, pageContext, currentUser, rules = rules)?.data
+        requireInitialized()
+        if (GravitySDK.instance !== this) return null
+        val config = SdkConfiguration.snapshot
+        val response = repository.chooseByCampaignId(campaignId, config.options, config.contentSettings, currentUser, pageContext, rules, presentation) ?: return null
+        return presentationGate.scoped {
+            if (!sessions.isCurrent(currentUser)) return@scoped null
+            sendContentLoaded(response)
+            response
+        }
     }
 
     /**
@@ -1171,6 +1199,7 @@ class GravitySDK private constructor(
         rules: List<RtRule>? = null,
     ): GravityDataResponse<ContentResponse>? {
         requireInitialized()
+        if (GravitySDK.instance !== this) return null
         val response = repository.chooseByCampaignIdWithDetails(
             campaignId = campaignId,
             options = requestConfig.options,
@@ -1201,6 +1230,7 @@ class GravitySDK private constructor(
         rules: List<RtRule>?,
     ): ContentResponse? {
         requireInitialized()
+        if (GravitySDK.instance !== this) return null
         val identity = sessions.snapshot()
         val config = SdkConfiguration.snapshot
         val response = repository.chooseByGroup(

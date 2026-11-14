@@ -34,12 +34,11 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.client.plugins.ResponseException
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.*
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.ClassDiscriminatorMode
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -59,6 +58,8 @@ import ai.gravityfield.gravity_sdk.outbox.StorageOperation
 import io.ktor.http.content.TextContent
 import io.ktor.util.AttributeKey
 import java.util.Date
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 private const val BASE_URL = "https://evs-01.gravityfield.ai/v2"
 internal const val CHOOSE = "/choose"
@@ -83,6 +84,9 @@ internal class GravityRepository(
     private val suppliedErrorClient: HttpClient? = null,
     private val errorReportLimiter: ErrorReportLimiter = ErrorReportLimiter(),
     private val errorEndpoint: () -> String = { "https://sdk-sentry.gravityfield.ai/error" },
+    private val chooseScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val apiKey: () -> String = { GravitySDK.instance.apiKey },
+    private val contextAttributes: () -> Map<String, String> = { DeviceUtils.contextAttributes },
 ) {
 
     companion object {
@@ -240,6 +244,129 @@ internal class GravityRepository(
         }
     }
 
+    private val chooseConfiguration = AtomicLong()
+    private val chooseReplacements = AtomicInteger()
+    private val replacingChooseInstance: Boolean get() = chooseReplacements.get() != 0
+    private val chooseBatcher = RequestBatcher<ChooseRequest, ContentResponse?>(
+        chooseScope, { it.dedupKey }, { it.groupKey },
+        isValid = { !replacingChooseInstance && it.configuration == chooseConfiguration.get() && (!it.presentation || sessions.isCurrent(it.identity)) },
+        execute = ::executeChooseGroup,
+    )
+
+    internal fun invalidateChoosePresentation() = chooseBatcher.invalidate { it.presentation }
+
+    /** Session gates can resume inline; keep choose admission closed until the new SDK is published. */
+    internal fun beginChooseInstanceReplacement() {
+        chooseReplacements.incrementAndGet()
+        chooseConfiguration.incrementAndGet()
+    }
+
+    internal fun completeChooseInstanceReplacement() {
+        chooseConfiguration.incrementAndGet()
+        if (chooseReplacements.decrementAndGet() == 0) {
+            chooseBatcher.invalidate(includeInFlight = false) { it.configuration != chooseConfiguration.get() }
+        }
+    }
+
+    internal fun invalidateChooseInstance() {
+        chooseConfiguration.incrementAndGet()
+        chooseBatcher.invalidate(includeInFlight = false) { true }
+    }
+
+    suspend fun chooseBySelector(
+        selector: String, options: Options, contentSettings: ContentSettings,
+        identity: SessionManager.Request = sessions.snapshot(), pageContext: PageContext,
+        rules: List<RtRule>? = null, presentation: Boolean = false,
+    ): ContentResponse? = chooseBatched(ChooseIdentifier("selector", selector), options, contentSettings, identity, pageContext, rules, presentation)
+
+    suspend fun chooseByCampaignId(
+        campaignId: String, options: Options, contentSettings: ContentSettings,
+        identity: SessionManager.Request = sessions.snapshot(), pageContext: PageContext,
+        rules: List<RtRule>? = null, presentation: Boolean = false,
+    ): ContentResponse? = chooseBatched(ChooseIdentifier("campaignId", campaignId), options, contentSettings, identity, pageContext, rules, presentation)
+
+    private suspend fun chooseBatched(
+        identifier: ChooseIdentifier, options: Options, contentSettings: ContentSettings,
+        identity: SessionManager.Request, pageContext: PageContext, rules: List<RtRule>?, presentation: Boolean,
+    ): ContentResponse? {
+        return try {
+            val configuration = chooseConfiguration.get()
+            val item = buildJsonObject {
+                put(identifier.field, JsonPrimitive(identifier.value))
+                put("option", json.encodeToJsonElement(contentSettings))
+                rules?.let { put("rules", json.encodeToJsonElement(it)) }
+            }
+            fun User.frozen() = copy(attributes = attributes?.toMap())
+            val frozenIdentity = identity.copy(customUser = identity.customUser?.frozen(), knownUser = identity.knownUser?.frozen())
+            val request = ChooseRequest(identifier, item,
+                json.encodeToJsonElement(mixPageContextAttributes(pageContext)),
+                json.encodeToJsonElement(options),
+                json.encodeToJsonElement(frozenIdentity.customUser ?: frozenIdentity.knownUser),
+                frozenIdentity, configuration, section(), apiKey(), json.encodeToJsonElement(device()), presentation)
+            if (replacingChooseInstance || configuration != chooseConfiguration.get() || (presentation && !sessions.isCurrent(identity))) return null
+            chooseBatcher.schedule(request)
+        } catch (error: CancellationException) { throw error }
+        catch (_: RequestBatcher.Invalidated) { null }
+        catch (error: Exception) {
+            Logger.e(TAG, "choose failed: ${error.javaClass.simpleName}", cause = error)
+            null
+        }
+    }
+
+    private suspend fun executeChooseGroup(requests: List<ChooseRequest>): List<ContentResponse?> {
+        return try {
+            coroutineScope {
+                val results = java.util.IdentityHashMap<ChooseRequest, ContentResponse?>()
+                val identity = requests.maxBy { it.identity.generation }.identity
+                suspend fun runWave(wave: List<ChooseRequest>) {
+                    val answers = executeChooseWave(wave, identity)
+                    synchronized(results) { wave.zip(answers).forEach { (request, response) -> results[request] = response } }
+                }
+                val waves = chooseWaves(requests) { it.identifier }
+                // A cold first wave establishes identity before any later same-group wave starts.
+                val cold = requests.first().identity.let { it.customUser == null && it.knownUser?.ses == null }
+                if (cold) runWave(waves.first())
+                waves.drop(if (cold) 1 else 0).map { wave -> async { runWave(wave) } }.awaitAll()
+                requests.map { results[it] }
+            }
+        } catch (error: CancellationException) { throw error }
+        catch (error: ResponseException) {
+            logChooseFailure(error, requests.map { "${it.identifier.field} ${it.identifier.value}" }.distinct().joinToString())
+            requests.map { null }
+        }
+        catch (error: Exception) {
+            Logger.e(TAG, "choose failed: ${error.javaClass.simpleName}", cause = error)
+            requests.map { null }
+        }
+    }
+
+    private suspend fun executeChooseWave(wave: List<ChooseRequest>, identity: SessionManager.Request): List<ContentResponse?> {
+        val captured = wave.first()
+        if (replacingChooseInstance || captured.configuration != chooseConfiguration.get()) return wave.map { null }
+        val response = sessions.execute(identity, { it.user }, deliverSnapshot = true) { requestUser ->
+            if (replacingChooseInstance || captured.configuration != chooseConfiguration.get()) return@execute null
+            val body = buildJsonObject {
+                put("sec", JsonPrimitive(captured.section))
+                put("data", JsonArray(wave.map { it.item }))
+                put("device", captured.device)
+                put("user", json.encodeToJsonElement(requestUser))
+                put("ctx", captured.context)
+                put("options", captured.options)
+            }
+            // The route is read when the batch is sent, like every other request.
+            val text = client.post("$baseUrl$CHOOSE") {
+                expectSuccess = true
+                header(HttpHeaders.Authorization, "Bearer ${captured.apiKey}")
+                setBody(body)
+            }.body<String>()
+            currentCoroutineContext().ensureActive()
+            parseChooseBatchResponse(text)
+        } ?: return wave.map { null }
+        // An already sent initializer may establish identity, while its old content stays private.
+        if (replacingChooseInstance || captured.configuration != chooseConfiguration.get()) return wave.map { null }
+        return demuxChoose(response, wave.map { it.identifier })
+    }
+
     suspend fun chooseByCampaignIdWithDetails(
         campaignId: String,
         options: Options,
@@ -248,15 +375,19 @@ internal class GravityRepository(
         pageContext: PageContext,
         rules: List<RtRule>? = null,
     ): GravityDataResponse<ContentResponse>? {
+        val configuration = chooseConfiguration.get()
+        val capturedSection = section()
+        val capturedKey = apiKey()
         return try {
-            sessions.execute(identity, { it.data.user }) { requestUser ->
+            sessions.execute(identity, { it.data.user }, sendSnapshot = true) { requestUser ->
+                if (replacingChooseInstance || configuration != chooseConfiguration.get()) return@execute null
                 val data = buildJsonObject {
                     put("campaignId", json.encodeToJsonElement(campaignId))
                     put("option", json.encodeToJsonElement(contentSettings))
                     rules?.let { put("rules", json.encodeToJsonElement(it)) }
                 }
                 val jsonBody = buildJsonObject {
-                    put("sec", json.encodeToJsonElement(section()))
+                    put("sec", json.encodeToJsonElement(capturedSection))
                     put("data", JsonArray(listOf(data)))
                     put("device", json.encodeToJsonElement(device()))
                     put("user", json.encodeToJsonElement(requestUser))
@@ -266,6 +397,7 @@ internal class GravityRepository(
 
                 val stringData = client.post("$baseUrl$CHOOSE") {
                     expectSuccess = true
+                    header(HttpHeaders.Authorization, "Bearer $capturedKey")
                     setBody(jsonBody)
                 }.body<String>()
 
@@ -291,15 +423,19 @@ internal class GravityRepository(
         pageContext: PageContext,
         rules: List<RtRule>? = null,
     ): GravityDataResponse<ContentResponse>? {
+        val configuration = chooseConfiguration.get()
+        val capturedSection = section()
+        val capturedKey = apiKey()
         return try {
-            sessions.execute(identity, { it.data.user }) { requestUser ->
+            sessions.execute(identity, { it.data.user }, sendSnapshot = true) { requestUser ->
+                if (replacingChooseInstance || configuration != chooseConfiguration.get()) return@execute null
                 val data = buildJsonObject {
                     put("selector", json.encodeToJsonElement(selector))
                     put("option", json.encodeToJsonElement(contentSettings))
                     rules?.let { put("rules", json.encodeToJsonElement(it)) }
                 }
                 val jsonBody = buildJsonObject {
-                    put("sec", json.encodeToJsonElement(section()))
+                    put("sec", json.encodeToJsonElement(capturedSection))
                     put("data", JsonArray(listOf(data)))
                     put("device", json.encodeToJsonElement(device()))
                     put("user", json.encodeToJsonElement(requestUser))
@@ -309,6 +445,7 @@ internal class GravityRepository(
 
                 val stringData = client.post("$baseUrl$CHOOSE") {
                     expectSuccess = true
+                    header(HttpHeaders.Authorization, "Bearer $capturedKey")
                     setBody(jsonBody)
                 }.body<String>()
 
@@ -334,15 +471,19 @@ internal class GravityRepository(
         pageContext: PageContext,
         rules: List<RtRule>? = null,
     ): ContentResponse? {
+        val configuration = chooseConfiguration.get()
+        val capturedSection = section()
+        val capturedKey = apiKey()
         return try {
-            sessions.execute(identity, { it.data.user }) { requestUser ->
+            sessions.execute(identity, { it.data.user }, sendSnapshot = true) { requestUser ->
+                if (replacingChooseInstance || configuration != chooseConfiguration.get()) return@execute null
                 val data = buildJsonObject {
                     put("group", json.encodeToJsonElement(group))
                     put("option", json.encodeToJsonElement(contentSettings))
                     rules?.let { put("rules", json.encodeToJsonElement(it)) }
                 }
                 val jsonBody = buildJsonObject {
-                    put("sec", json.encodeToJsonElement(section()))
+                    put("sec", json.encodeToJsonElement(capturedSection))
                     put("data", JsonArray(listOf(data)))
                     put("device", json.encodeToJsonElement(device()))
                     put("user", json.encodeToJsonElement(requestUser))
@@ -352,6 +493,7 @@ internal class GravityRepository(
 
                 val stringData = client.post("$baseUrl$CHOOSE") {
                     expectSuccess = true
+                    header(HttpHeaders.Authorization, "Bearer $capturedKey")
                     setBody(jsonBody)
                 }.body<String>()
 
@@ -635,7 +777,7 @@ internal class GravityRepository(
 
     private fun mixPageContextAttributes(pageContext: PageContext): PageContext {
         val attributes = pageContext.attributes.toMutableMap()
-        attributes.putAll(DeviceUtils.contextAttributes)
+        attributes.putAll(contextAttributes())
         return pageContext.copy(attributes = attributes)
     }
 

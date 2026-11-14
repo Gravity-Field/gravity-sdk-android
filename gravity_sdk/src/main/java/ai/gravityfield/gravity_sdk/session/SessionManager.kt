@@ -37,7 +37,7 @@ internal class SessionManager(
     class Change internal constructor(internal val completion: Deferred<Unit>) {
         suspend fun await() = completion.await()
     }
-    private data class Lease(val user: User, val generation: Long, val gate: CompletableDeferred<Unit>? = null)
+    private data class Lease(val user: User, val generation: Long, val gate: CompletableDeferred<Unit>? = null, val canAdopt: Boolean = true)
     private val lock = Any()
     private val storageScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var storageTail: Deferred<*>? = null
@@ -196,7 +196,8 @@ internal class SessionManager(
     /** Every SDK initialization replaces content ownership, including anonymous sessions. */
     fun initialize() = synchronized(lock) {
         custom = null
-        changeContentIdentity().complete(Unit)
+        val changed = changeContentIdentity()
+        changed.complete(Unit)
         if (!loaded) storedRead(generation)
         Unit
     }
@@ -308,7 +309,7 @@ internal class SessionManager(
         return true
     }
 
-    private suspend fun acquire(request: Request, deliverAlways: Boolean): Lease? {
+    private suspend fun acquire(request: Request, deliverAlways: Boolean, sendSnapshot: Boolean = false): Lease? {
         val originalUser = try {
             request.storedUid?.await()?.let { User(uid = it) } ?: request.knownUser
         } catch (cancelled: CancellationException) {
@@ -326,6 +327,21 @@ internal class SessionManager(
             lateinit var changed: CompletableDeferred<Unit>
             synchronized(lock) {
                 val stale = !current(request)
+                if (stale && sendSnapshot) {
+                    // Like Flutter: a content request that went stale before sending keeps its own
+                    // custom user; a session-user request waits for a session being opened and goes
+                    // with the current session, or with its captured user when there is none (after
+                    // resetUser). Neither adopts what the server answers.
+                    request.customUser?.let { return Lease(it, request.generation, canAdopt = false) }
+                    wait = initialization
+                    if (wait == null) {
+                        if (!loaded) readGeneration = generation
+                        else return Lease(if (ses != null) User(uid = uid, ses = ses) else originalUser ?: User(),
+                            request.generation, canAdopt = false)
+                    }
+                    changed = identityChanged
+                    return@synchronized
+                }
                 if (stale && !deliverAlways) return null
                 // setUser changes content ownership, not the anonymous session this event awaited.
                 // Freeze an anonymous owner only across reset/restore; otherwise the server resolves it.
@@ -343,7 +359,9 @@ internal class SessionManager(
                     if (wait == null) {
                         if (!loaded) readGeneration = generation else {
                             val gate = if (ses == null) CompletableDeferred<Unit>() else null
-                            if (gate != null) initialization = gate
+                            if (gate != null) {
+                                initialization = gate
+                            }
                             lease = Lease(User(uid = uid, ses = ses), generation, gate)
                         }
                     }
@@ -356,8 +374,8 @@ internal class SessionManager(
         }
     }
 
-    private suspend fun saveUser(lease: Lease, user: User?, canAdopt: () -> Boolean) {
-        if (lease.user.custom != null || user == null) return
+    private suspend fun saveUser(lease: Lease, user: User?, request: Request, canAdopt: () -> Boolean) {
+        if (!lease.canAdopt || request.customUser != null || lease.user.custom != null || user == null) return
         val task = synchronized(lock) {
             if (lease.generation != generation || !canAdopt()) return
             enqueue {
@@ -425,13 +443,17 @@ internal class SessionManager(
         serverUser: (T) -> User?,
         deliverAlways: Boolean = false,
         canAdopt: () -> Boolean = { true },
+        deliverSnapshot: Boolean = false,
+        sendSnapshot: Boolean = deliverSnapshot,
         send: suspend (User) -> T?,
     ): T? {
-        val lease = acquire(request, deliverAlways) ?: return null
+        val lease = acquire(request, deliverAlways, sendSnapshot) ?: return null
         try {
             val response = send(lease.user) ?: return null
-            saveUser(lease, serverUser(response), canAdopt)
-            return synchronized(lock) { if (current(request)) response else null }
+            // A sent /choose result is dropped on cancellation; a delivered event is still reported.
+            if (!deliverAlways) currentCoroutineContext().ensureActive()
+            saveUser(lease, serverUser(response), request, canAdopt)
+            return synchronized(lock) { if (current(request) || deliverSnapshot) response else null }
         } finally {
             synchronized(lock) {
                 if (initialization === lease.gate) initialization = null
