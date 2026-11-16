@@ -8,6 +8,8 @@ import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.GravityElements
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ internal fun GravityFullScreenContent(
     onClickCallback: (model: OnClickModel) -> Unit,
     item: Item?,
 ) {
+    val scrollState = rememberScrollState()
     val frameUi = content.variables?.frameUI
     val container = frameUi?.container
     val style = container?.style
@@ -43,8 +46,11 @@ internal fun GravityFullScreenContent(
     val backgroundFit = style?.backgroundFit ?: ContentScale.Crop
     val close = frameUi?.close
 
+    val presentationAnalytics = LocalPresentationAnalytics.current
     LaunchedEffect(Unit) {
-        ContentEventService.instance.sendContentImpression(content, campaign)
+        if (presentationAnalytics?.claimImpression() != false) {
+            ContentEventService.instance.sendContentImpression(content, campaign)
+        }
     }
 
     ModalVisibilityDetector {
@@ -77,7 +83,8 @@ internal fun GravityFullScreenContent(
                                 bottom = padding.bottom.dp
                             )
                         }
-                        .fillMaxSize(),
+                        .fillMaxSize()
+                        .conditional(content.hasProductsGrid()) { verticalScroll(scrollState) },
                     horizontalAlignment = horizontalAlignment,
                     verticalArrangement = verticalArrangement
                 ) {

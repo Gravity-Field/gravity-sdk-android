@@ -34,6 +34,8 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -112,8 +114,9 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Column(
                             modifier = Modifier
-                                .align(Alignment.TopCenter)
                                 .padding(top = 32.dp)
+                                .verticalScroll(rememberScrollState())
+                                .align(Alignment.TopCenter)
                         ) {
                             val context = LocalContext.current
                             ShowContentButton(
@@ -192,6 +195,13 @@ class MainActivity : ComponentActivity() {
                                 },
                             ) {
                                 Text(text = "Get content by selector")
+                            }
+
+                            UserIdentityExample()
+                            ShowContentButton(onClick = {
+                                context.startActivity(Intent(context, HeadlessCampaignActivity::class.java))
+                            }) {
+                                Text("App-rendered campaign")
                             }
 
                             AbVariantButton()
@@ -398,11 +408,17 @@ fun AbVariantButton() {
                 ) ?: return@launch
                 Log.d("GravitySDK", "raw response: ${response.json}")
                 val campaign = response.data.data.firstOrNull() ?: return@launch
-                val content = campaign.payload.firstOrNull()?.contents?.firstOrNull() ?: return@launch
+                val content =
+                    campaign.payload.firstOrNull()?.contents?.firstOrNull() ?: return@launch
 
                 val hex = content.variables?.valueOf<String>("ab_button_color") ?: return@launch
                 color = runCatching { Color(hex.toColorInt()) }.getOrNull() ?: return@launch
-                GravitySDK.instance.sendContentEngagement(ContentImpressionEngagement(content, campaign))
+                GravitySDK.instance.sendContentEngagement(
+                    ContentImpressionEngagement(
+                        content,
+                        campaign
+                    )
+                )
             }
         },
     ) {

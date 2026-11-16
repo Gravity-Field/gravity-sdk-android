@@ -3,9 +3,15 @@ package ai.gravityfield.gravity_sdk.ui
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.PageContext
+import ai.gravityfield.gravity_sdk.models.RtRule
 import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.GravityElements
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import ai.gravityfield.gravity_sdk.models.ElementType
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,7 +38,24 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+/**
+ * Inline content whose recommendations follow [rules]; null omits rules from the request.
+ * Changing rules reloads the placement and reports the impression of the new content.
+ */
+@Composable
+fun GravityInlineCompose(
+    modifier: Modifier,
+    selector: String,
+    pageContext: PageContext,
+    loader: (@Composable () -> Unit)?,
+    rules: List<RtRule>?,
+) {
+    // A new rules selection starts a fresh placement: the previous request, content and impression are dropped.
+    key(rules) {
+        InlineComposePlacement(modifier, selector, pageContext, loader, rules)
+    }
+}
 
 @Composable
 fun GravityInlineCompose(
@@ -39,6 +63,15 @@ fun GravityInlineCompose(
     selector: String,
     pageContext: PageContext,
     loader: (@Composable () -> Unit)?,
+) = InlineComposePlacement(modifier, selector, pageContext, loader, rules = null)
+
+@Composable
+private fun InlineComposePlacement(
+    modifier: Modifier,
+    selector: String,
+    pageContext: PageContext,
+    loader: (@Composable () -> Unit)?,
+    rules: List<RtRule>?,
 ) {
     var campaign by remember { mutableStateOf<Campaign?>(null) }
     var isLoading by remember { mutableStateOf(true) }
@@ -49,10 +82,11 @@ fun GravityInlineCompose(
     LaunchedEffect(selector) {
         campaign = null
 
+        val sdk = GravitySDK.awaitInitializedInstance()
         scope.launch(Dispatchers.IO) {
-            try {
-                val result = GravitySDK.instance.getContentBySelector(selector, pageContext)
-                withContext(Dispatchers.Main) {
+            sdk.loadInlineContent(
+                load = { sdk.getContentBySelector(selector, pageContext, rules) },
+                loaded = { result ->
                     isLoading = false
                     campaign = result?.data?.firstOrNull()
                     val payload = campaign?.payload?.firstOrNull()
@@ -63,13 +97,12 @@ fun GravityInlineCompose(
                     } else if (height != null) {
                         changedHeight = height
                     }
-                }
-            } catch (_: Throwable) {
-                withContext(Dispatchers.Main) {
+                },
+                failed = { _, _ ->
                     isLoading = false
                     changedHeight = 0.0
-                }
-            }
+                },
+            )
         }
     }
 
@@ -108,7 +141,7 @@ fun GravityInlineCompose(
                     ContentEventService.instance.sendContentImpression(content, campaign!!)
                 }
 
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .conditional(margin != null)
@@ -137,6 +170,10 @@ fun GravityInlineCompose(
                         )
                     }
 
+                    val scrollState = rememberScrollState()
+                    val scrollGrid = content.hasProductsGrid() && constraints.hasBoundedHeight
+                    val hasWeightedSpacer = scrollGrid && content.variables?.elements.orEmpty().any { it.type == ElementType.SPACER }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -148,7 +185,9 @@ fun GravityInlineCompose(
                                     end = padding.right.dp,
                                     bottom = padding.bottom.dp
                                 )
-                            },
+                            }
+                            .conditional(hasWeightedSpacer) { fillMaxHeight() }
+                            .conditional(scrollGrid) { verticalScroll(scrollState) },
                         horizontalAlignment = horizontalAlignment
                     ) {
                         GravityElements(

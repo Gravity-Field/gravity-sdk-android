@@ -33,8 +33,9 @@ internal fun ColumnScope.GravityElements(
             ElementType.WEBVIEW -> GravityWebview(it)
             ElementType.SPACER -> Spacer(modifier = Modifier.weight(it.style.weight ?: 1f))
             ElementType.PRODUCTS_CONTAINER -> {
+                // No products: neither a row nor a grid takes space, as on iOS/Flutter.
                 val slots = products?.slots
-                if (slots != null) {
+                if (!slots.isNullOrEmpty()) {
                     when (it.style.productContainerType ?: ProductContainerType.ROW) {
                         ProductContainerType.ROW ->
                             ProductsRow(it, slots, content, campaign)

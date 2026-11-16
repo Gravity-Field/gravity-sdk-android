@@ -1,6 +1,9 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.session.SessionManager
+import ai.gravityfield.gravity_sdk.models.Device
+import ai.gravityfield.gravity_sdk.models.RtRule
 import ai.gravityfield.gravity_sdk.models.ContentSettings
 import ai.gravityfield.gravity_sdk.models.GravityDataResponse
 import ai.gravityfield.gravity_sdk.models.Options
@@ -13,21 +16,27 @@ import ai.gravityfield.gravity_sdk.models.internal.LogMessageLevel
 import ai.gravityfield.gravity_sdk.prefs.Prefs
 import ai.gravityfield.gravity_sdk.utils.DeviceUtils
 import ai.gravityfield.gravity_sdk.utils.Logger
+import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.android.Android
+import io.ktor.http.HttpHeaders
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.logging.Logging
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.client.plugins.ResponseException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.ClassDiscriminatorMode
 import kotlinx.serialization.json.Json
@@ -37,18 +46,27 @@ import kotlinx.serialization.json.encodeToJsonElement
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Date
-import io.ktor.client.plugins.logging.LogLevel as KtorLogLevel
-import io.ktor.client.plugins.logging.Logger as KtorLogger
 
 private const val BASE_URL = "https://evs-01.gravityfield.ai/v2"
 private const val CHOOSE = "/choose"
 private const val VISIT = "/visit"
 private const val EVENT = "/event"
 
-internal class GravityRepository private constructor() {
+internal class GravityRepository(
+    private val sessions: SessionManager = sessionManager,
+    suppliedClient: HttpClient? = null,
+    private val section: () -> String = { GravitySDK.instance.section },
+    private val device: () -> Device = { DeviceUtils.getDevice() },
+    private val endpoint: () -> String = { GravitySDK.instance.proxyUrl ?: BASE_URL },
+    private val suppliedErrorClient: HttpClient? = null,
+    private val errorReportLimiter: ErrorReportLimiter = ErrorReportLimiter(),
+) {
 
     companion object {
-        private var _instance = GravityRepository()
+        val sessionManager = SessionManager(Prefs) {
+            Logger.e(TAG, "Cannot persist server UID: ${it.message}", it)
+        }
+        private val _instance by lazy { GravityRepository() }
 
         val instance: GravityRepository
             get() = _instance
@@ -82,14 +100,19 @@ internal class GravityRepository private constructor() {
                     requestTimeoutMillis = 5000
                 }
 
-                install(Logging) {
-                    logger = object : KtorLogger {
-                        override fun log(message: String) {
-                            Logger.d(prefix = "HTTP", message)
+                // Log only request metadata; Ktor's raw logging includes bodies and exception text.
+                install(createClientPlugin("SafeHttpDiagnostics") {
+                    onRequest { request, _ ->
+                        Logger.d("HTTP", "${request.method.value} ${ErrorReportSanitizer.sanitizeUrls(request.url.buildString())}")
+                        if (request.headers[HttpHeaders.Authorization] != null) {
+                            Logger.d("HTTP", "Authorization: [redacted]")
                         }
                     }
-                    level = KtorLogLevel.ALL
-                }
+                    onResponse { response ->
+                        val request = response.call.request
+                        Logger.d("HTTP", "${request.method.value} ${ErrorReportSanitizer.sanitizeUrls(request.url.toString())} ${response.status.value}")
+                    }
+                })
             }
         }
     }
@@ -100,40 +123,43 @@ internal class GravityRepository private constructor() {
         classDiscriminatorMode = ClassDiscriminatorMode.NONE
     }
 
-    private val client = createHttpClient(json, auth = true)
-    private val errorReportingClient = createHttpClient(json, auth = false)
-
-    private var userIdCache: String? = null
-    private var sessionIdCache: String? = null
+    private val client = suppliedClient ?: createHttpClient(json, auth = true)
+    private val errorReportingClient by lazy { suppliedErrorClient ?: createHttpClient(json, auth = false) }
 
     private val baseUrl: String
-        get() = GravitySDK.instance.proxyUrl ?: BASE_URL
+        get() = endpoint()
 
     suspend fun visit(
         pageContext: PageContext,
         options: Options,
-        customerUser: User?,
+        identity: SessionManager.Request,
     ): CampaignIdsResponse? {
         return try {
-            val jsonBody = buildJsonObject {
-                put("sec", json.encodeToJsonElement(GravitySDK.instance.section))
-                put("device", json.encodeToJsonElement(DeviceUtils.getDevice()))
-                put("type", json.encodeToJsonElement("screenview"))
-                put("user", json.encodeToJsonElement(userForRequest(customerUser)))
-                put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
-                put("options", json.encodeToJsonElement(options))
+            sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
+                val jsonBody = buildJsonObject {
+                    put("sec", json.encodeToJsonElement(section()))
+                    put("device", json.encodeToJsonElement(device()))
+                    put("type", json.encodeToJsonElement("screenview"))
+                    put("user", json.encodeToJsonElement(requestUser))
+                    put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
+                    put("options", json.encodeToJsonElement(options))
+                }
+
+                val data = client.post("$baseUrl$VISIT") {
+                    expectSuccess = true
+                    setBody(jsonBody.toString())
+                }.body<String>()
+
+                parseCampaignIdsResponse(data)
             }
-
-            val data = client.post("$baseUrl$VISIT") {
-                setBody(jsonBody.toString())
-            }.body<String>()
-
-            val json = JSONObject(data).toMap()
-            val response = CampaignIdsResponse.fromJson(json)
-            saveUserIfNeeded(customerUser, response.user)
-            response
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ResponseException) {
+            Logger.e(TAG, httpFailure(e))
+            null
         } catch (e: Exception) {
-            Logger.e(TAG, "visit failed: ${e.message}", e)
+            // Parser exceptions can contain response bodies and credentials.
+            Logger.e(TAG, "visit failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -143,28 +169,34 @@ internal class GravityRepository private constructor() {
         raisedAt: Date,
         pageContext: PageContext,
         options: Options,
-        customerUser: User?,
+        identity: SessionManager.Request,
     ): CampaignIdsResponse? {
         return try {
-            val jsonBody = buildJsonObject {
-                put("sec", json.encodeToJsonElement(GravitySDK.instance.section))
-                put("device", json.encodeToJsonElement(DeviceUtils.getDevice()))
-                put("data", encodeEvents(json, events, raisedAt))
-                put("user", json.encodeToJsonElement(userForRequest(customerUser)))
-                put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
-                put("options", json.encodeToJsonElement(options))
+            sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
+                val jsonBody = buildJsonObject {
+                    put("sec", json.encodeToJsonElement(section()))
+                    put("device", json.encodeToJsonElement(device()))
+                    put("data", encodeEvents(json, events, raisedAt))
+                    put("user", json.encodeToJsonElement(requestUser))
+                    put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
+                    put("options", json.encodeToJsonElement(options))
+                }
+
+                val data = client.post("$baseUrl$EVENT") {
+                    expectSuccess = true
+                    setBody(jsonBody)
+                }.body<String>()
+
+                parseCampaignIdsResponse(data)
             }
-
-            val data = client.post("$baseUrl$EVENT") {
-                setBody(jsonBody)
-            }.body<String>()
-
-            val json = JSONObject(data).toMap()
-            val response = CampaignIdsResponse.fromJson(json)
-            saveUserIfNeeded(customerUser, response.user)
-            response
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ResponseException) {
+            Logger.e(TAG, httpFailure(e))
+            null
         } catch (e: Exception) {
-            Logger.e(TAG, "event failed: ${e.message}", e)
+            // Parser exceptions can contain response bodies and credentials.
+            Logger.e(TAG, "event failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -173,32 +205,41 @@ internal class GravityRepository private constructor() {
         campaignId: String,
         options: Options,
         contentSettings: ContentSettings,
-        customerUser: User? = null,
+        identity: SessionManager.Request = sessions.snapshot(),
         pageContext: PageContext,
+        rules: List<RtRule>? = null,
     ): GravityDataResponse<ContentResponse>? {
         return try {
-            val data = buildJsonObject {
-                put("campaignId", Json.parseToJsonElement(campaignId))
-                put("option", json.encodeToJsonElement(contentSettings))
-            }
-            val jsonBody = buildJsonObject {
-                put("sec", json.encodeToJsonElement(GravitySDK.instance.section))
-                put("data", JsonArray(listOf(data)))
-                put("device", json.encodeToJsonElement(DeviceUtils.getDevice()))
-                put("user", json.encodeToJsonElement(userForRequest(customerUser)))
-                put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
-                put("options", json.encodeToJsonElement(options))
-            }
+            sessions.execute(identity, { it.data.user }) { requestUser ->
+                val data = buildJsonObject {
+                    put("campaignId", json.encodeToJsonElement(campaignId))
+                    put("option", json.encodeToJsonElement(contentSettings))
+                    rules?.let { put("rules", json.encodeToJsonElement(it)) }
+                }
+                val jsonBody = buildJsonObject {
+                    put("sec", json.encodeToJsonElement(section()))
+                    put("data", JsonArray(listOf(data)))
+                    put("device", json.encodeToJsonElement(device()))
+                    put("user", json.encodeToJsonElement(requestUser))
+                    put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
+                    put("options", json.encodeToJsonElement(options))
+                }
 
-            val stringData = client.post("$baseUrl$CHOOSE") {
-                setBody(jsonBody)
-            }.body<String>()
+                val stringData = client.post("$baseUrl$CHOOSE") {
+                    expectSuccess = true
+                    setBody(jsonBody)
+                }.body<String>()
 
-            val response = parseContentResponse(stringData)
-            saveUserIfNeeded(customerUser, response.data.user)
-            response
+                parseContentResponse(stringData)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ResponseException) {
+            Logger.e(TAG, httpFailure(e))
+            null
         } catch (e: Exception) {
-            Logger.e(TAG, "chooseByCampaignIdWithDetails failed: ${e.message}", e)
+            // Parser exceptions can contain response bodies and credentials.
+            Logger.e(TAG, "chooseByCampaignIdWithDetails failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -207,34 +248,41 @@ internal class GravityRepository private constructor() {
         selector: String,
         options: Options,
         contentSettings: ContentSettings,
-        customerUser: User? = null,
+        identity: SessionManager.Request = sessions.snapshot(),
         pageContext: PageContext,
+        rules: List<RtRule>? = null,
     ): GravityDataResponse<ContentResponse>? {
         return try {
-            val data = buildJsonObject {
-                put("selector", Json.parseToJsonElement(selector))
-                put("option", json.encodeToJsonElement(contentSettings))
-            }
-            val jsonBody = buildJsonObject {
-                put("sec", json.encodeToJsonElement(GravitySDK.instance.section))
-                put("data", JsonArray(listOf(data)))
-                put("device", json.encodeToJsonElement(DeviceUtils.getDevice()))
-                put("user", json.encodeToJsonElement(userForRequest(customerUser)))
-                put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
-                put("options", json.encodeToJsonElement(options))
-            }
+            sessions.execute(identity, { it.data.user }) { requestUser ->
+                val data = buildJsonObject {
+                    put("selector", json.encodeToJsonElement(selector))
+                    put("option", json.encodeToJsonElement(contentSettings))
+                    rules?.let { put("rules", json.encodeToJsonElement(it)) }
+                }
+                val jsonBody = buildJsonObject {
+                    put("sec", json.encodeToJsonElement(section()))
+                    put("data", JsonArray(listOf(data)))
+                    put("device", json.encodeToJsonElement(device()))
+                    put("user", json.encodeToJsonElement(requestUser))
+                    put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
+                    put("options", json.encodeToJsonElement(options))
+                }
 
-            val stringData = client.post("$baseUrl$CHOOSE") {
-                setBody(jsonBody)
-            }.body<String>()
+                val stringData = client.post("$baseUrl$CHOOSE") {
+                    expectSuccess = true
+                    setBody(jsonBody)
+                }.body<String>()
 
-            val response = parseContentResponse(stringData)
-            saveUserIfNeeded(customerUser, response.data.user)
-            response
+                parseContentResponse(stringData)
+            }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ResponseException) {
+            Logger.e(TAG, httpFailure(e))
+            null
         } catch (e: Exception) {
-            Logger.e(TAG, "chooseBySelectorWithDetails failed: ${e.message}", e)
+            // Parser exceptions can contain response bodies and credentials.
+            Logger.e(TAG, "chooseBySelectorWithDetails failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -243,34 +291,54 @@ internal class GravityRepository private constructor() {
         group: String,
         options: Options,
         contentSettings: ContentSettings,
-        customerUser: User? = null,
+        identity: SessionManager.Request = sessions.snapshot(),
         pageContext: PageContext,
+        rules: List<RtRule>? = null,
     ): ContentResponse? {
         return try {
-            val data = buildJsonObject {
-                put("group", Json.parseToJsonElement(group))
-                put("option", json.encodeToJsonElement(contentSettings))
-            }
-            val jsonBody = buildJsonObject {
-                put("sec", json.encodeToJsonElement(GravitySDK.instance.section))
-                put("data", JsonArray(listOf(data)))
-                put("device", json.encodeToJsonElement(DeviceUtils.getDevice()))
-                put("user", json.encodeToJsonElement(userForRequest(customerUser)))
-                put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
-                put("options", json.encodeToJsonElement(options))
-            }
+            sessions.execute(identity, { it.data.user }) { requestUser ->
+                val data = buildJsonObject {
+                    put("group", json.encodeToJsonElement(group))
+                    put("option", json.encodeToJsonElement(contentSettings))
+                    rules?.let { put("rules", json.encodeToJsonElement(it)) }
+                }
+                val jsonBody = buildJsonObject {
+                    put("sec", json.encodeToJsonElement(section()))
+                    put("data", JsonArray(listOf(data)))
+                    put("device", json.encodeToJsonElement(device()))
+                    put("user", json.encodeToJsonElement(requestUser))
+                    put("ctx", json.encodeToJsonElement(mixPageContextAttributes(pageContext)))
+                    put("options", json.encodeToJsonElement(options))
+                }
 
-            val stringData = client.post("$baseUrl$CHOOSE") {
-                setBody(jsonBody)
-            }.body<String>()
+                val stringData = client.post("$baseUrl$CHOOSE") {
+                    expectSuccess = true
+                    setBody(jsonBody)
+                }.body<String>()
 
-            val response = parseContentResponse(stringData)
-            saveUserIfNeeded(customerUser, response.data.user)
-            response.data
+                parseContentResponse(stringData)
+            }?.data
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ResponseException) {
+            Logger.e(TAG, httpFailure(e))
+            null
         } catch (e: Exception) {
-            Logger.e(TAG, "chooseByGroup failed: ${e.message}", e)
+            // Parser exceptions can contain response bodies and credentials.
+            Logger.e(TAG, "chooseByGroup failed: ${e.javaClass.simpleName}")
             null
         }
+    }
+
+    private fun httpFailure(error: ResponseException): String {
+        val request = error.response.call.request
+        val path = when {
+            request.url.encodedPath.endsWith(CHOOSE) -> CHOOSE
+            request.url.encodedPath.endsWith(VISIT) -> VISIT
+            request.url.encodedPath.endsWith(EVENT) -> EVENT
+            else -> "/request"
+        }
+        return "${request.method.value} failed: HTTP ${error.response.status.value} $path"
     }
 
     internal suspend fun trackEngagementEvent(urls: List<String>, apiKey: String? = null) {
@@ -291,51 +359,38 @@ internal class GravityRepository private constructor() {
         message: String,
         stacktrace: String,
     ) {
-        val uid: String?
-        val ses: String?
-        val customerUser = GravitySDK.instance.user
-        if (customerUser != null) {
-            uid = customerUser.custom
-            ses = customerUser.ses
-        } else {
-            uid = userIdCache
-            ses = sessionIdCache
-        }
-        val sec = GravitySDK.instance.section
-
-        val logMessage = LogMessage(
-            message = message,
-            level = LogMessageLevel.ERROR,
-            sec = sec,
-            uid = uid ?: "",
-            ses = ses ?: "",
-            sdkVersion = DeviceUtils.getSDKVersion(),
-            platform = DeviceUtils.getPlatformVersion() ?: "",
-            stacktrace = stacktrace,
-        )
-
+        var permit: ErrorReportLimiter.Permit? = null
+        var successfully = false
         try {
+            currentCoroutineContext().ensureActive()
+            val admitted = errorReportLimiter.begin(message, stacktrace) ?: return
+            permit = admitted
+            val current = sessions.reportingUser()
+            val logMessage = LogMessage(
+                message = admitted.message,
+                level = LogMessageLevel.ERROR,
+                sec = section(),
+                uid = current.uid?.takeIf { it.isNotEmpty() } ?: device().id.orEmpty(),
+                ses = current.ses ?: "no-session",
+                sdkVersion = DeviceUtils.getSDKVersion(),
+                platform = DeviceUtils.getPlatformVersion() ?: "",
+                stacktrace = admitted.stacktrace,
+            )
             errorReportingClient.post("https://sdk-sentry.gravityfield.ai/error") {
+                expectSuccess = true
                 setBody(json.encodeToJsonElement(logMessage))
             }.body<String>()
+            successfully = true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Logger.e(TAG, "sendErrorMessage failed: ${e.message}", e, sendToBack = false)
+            Logger.e(TAG, "sendErrorMessage failed: ${e.javaClass.simpleName}", sendToBack = false)
+        } finally {
+            permit?.let { errorReportLimiter.complete(it, successfully) }
         }
     }
 
-    internal fun userForRequest(customerUser: User?): User {
-        if (customerUser != null) {
-            return customerUser
-        } else if (userIdCache != null && sessionIdCache != null) {
-            return User(uid = userIdCache, ses = sessionIdCache)
-        } else if (userIdCache == null && sessionIdCache != null) {
-            val userId = Prefs.getUserId()
-            return User(uid = userId, ses = sessionIdCache);
-        } else {
-            val userId = Prefs.getUserId()
-            return User(uid = userId, ses = null)
-        }
-    }
+    internal fun userForRequest(customerUser: User?): User = sessions.userForRequest(customerUser)
 
     private fun mixPageContextAttributes(pageContext: PageContext): PageContext {
         val attributes = pageContext.attributes.toMutableMap()
@@ -343,21 +398,7 @@ internal class GravityRepository private constructor() {
         return pageContext.copy(attributes = attributes)
     }
 
-    private fun saveUserIfNeeded(customerUser: User?, contentResponseUser: User?) {
-        if (customerUser != null) return
 
-        val uid = contentResponseUser?.uid
-        val ses = contentResponseUser?.ses
-
-        if (uid != null) {
-            Prefs.setUserId(uid)
-            userIdCache = uid;
-        }
-
-        if (ses != null) {
-            sessionIdCache = ses
-        }
-    }
 }
 
 fun JSONObject.toMap(): Map<String, Any> {

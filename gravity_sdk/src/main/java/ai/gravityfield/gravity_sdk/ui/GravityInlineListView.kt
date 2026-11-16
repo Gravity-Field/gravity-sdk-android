@@ -6,16 +6,21 @@ import ai.gravityfield.gravity_sdk.R
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.CampaignContent
 import ai.gravityfield.gravity_sdk.models.GravityLayoutWidth
+import ai.gravityfield.gravity_sdk.models.RtRule
 import ai.gravityfield.gravity_sdk.models.PageContext
 import ai.gravityfield.gravity_sdk.models.internal.InlineViewCache
 import ai.gravityfield.gravity_sdk.models.internal.ScrollProvider
 import ai.gravityfield.gravity_sdk.network.Campaign
-import ai.gravityfield.gravity_sdk.network.ContentResponse
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.GravityElements
 import android.annotation.SuppressLint
 import android.content.Context
 import android.util.AttributeSet
 import android.util.TypedValue
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import ai.gravityfield.gravity_sdk.models.ElementType
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +53,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -74,6 +82,9 @@ class GravityInlineListView @JvmOverloads constructor(
     private val loaderLayoutResId: Int
 
     init {
+        // A temporary detach must keep the request and loaded content. The host lifecycle
+        // still disposes the composition; detached stale requests wait for reattachment.
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         val typedArray = context.obtainStyledAttributes(
             attrs,
             R.styleable.GravityInlineListView,
@@ -102,6 +113,12 @@ class GravityInlineListView @JvmOverloads constructor(
     }
 
     private val pageContextProvider = PageContextProvider()
+    private var inlineRules by mutableStateOf<List<RtRule>?>(null)
+
+    /** Reload this placement with recommendation rules; null omits rules from the request. */
+    fun setRules(rules: List<RtRule>?) {
+        inlineRules = rules?.toList()
+    }
 
     fun init(pageContext: PageContext) {
         pageContextProvider.provide(pageContext)
@@ -109,24 +126,28 @@ class GravityInlineListView @JvmOverloads constructor(
 
     @Composable
     override fun Content() {
-        GravityListView(
-            groupSelector,
-            colorInt,
-            cornerRadius,
-            cornerRadiusTopStart,
-            cornerRadiusTopEnd,
-            cornerRadiusBottomStart,
-            cornerRadiusBottomEnd,
-            loaderLayoutResId,
-            pageContextProvider,
-        ) {
-            post {
-                layoutParams = layoutParams.apply {
-                    height = TypedValue.applyDimension(
-                        TypedValue.COMPLEX_UNIT_DIP,
-                        it.toFloat(),
-                        resources.displayMetrics
-                    ).toInt()
+        // A new rules selection starts a fresh placement without the previous request or content.
+        key(inlineRules) {
+            GravityListView(
+                groupSelector,
+                colorInt,
+                cornerRadius,
+                cornerRadiusTopStart,
+                cornerRadiusTopEnd,
+                cornerRadiusBottomStart,
+                cornerRadiusBottomEnd,
+                loaderLayoutResId,
+                pageContextProvider,
+                rules = inlineRules,
+            ) {
+                post {
+                    layoutParams = layoutParams.apply {
+                        height = TypedValue.applyDimension(
+                            TypedValue.COMPLEX_UNIT_DIP,
+                            it.toFloat(),
+                            resources.displayMetrics
+                        ).toInt()
+                    }
                 }
             }
         }
@@ -144,39 +165,37 @@ private fun GravityListView(
     cornerRadiusBottomEnd: Float,
     loaderLayoutResId: Int,
     pageContextProvider: PageContextProvider,
+    rules: List<RtRule>?,
     changeHeight: (Double) -> Unit,
 ) {
     var items by remember { mutableStateOf<List<InlineListViewItem>?>(null) }
     var pageContext by remember { mutableStateOf<PageContext?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
-    LaunchedEffect(groupSelector) {
+    LaunchedEffect(groupSelector, rules) {
         pageContextProvider.setListener {
             pageContext = it
 
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val cache = GravitySDK.instance.getInlineListViewCache(groupSelector, it)
-                    val contentResponse: ContentResponse?
-                    if (cache != null) {
-                        contentResponse = cache.content
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            isLoading = true
+            request?.cancel()
+            request = scope.launch(Dispatchers.IO) {
+                val sdk = GravitySDK.awaitInitializedInstance()
+                sdk.loadInlineContent(
+                    awaitActive = { view.awaitInlineAttachment() },
+                    load = { identity ->
+                        val cache = if (rules == null) sdk.getInlineListViewCache(groupSelector, it) else null
+                        if (cache != null) {
+                            cache.content
+                        } else {
+                            withContext(Dispatchers.Main) { isLoading = true }
+                            val response = sdk.getContentByGroupSelector(groupSelector, it, rules)
+                            if (rules == null) sdk.putInlineListViewCache(groupSelector, it, InlineViewCache(response), identity)
+                            response
                         }
-                        contentResponse = GravitySDK.instance.getContentByGroupSelector(
-                            groupSelector,
-                            it,
-                        )
-                        GravitySDK.instance.putInlineListViewCache(
-                            groupSelector,
-                            it,
-                            InlineViewCache(contentResponse),
-                        )
-                    }
-
-                    withContext(Dispatchers.Main) {
+                    },
+                    loaded = { contentResponse ->
                         isLoading = false
                         val contentItems = mutableListOf<InlineListViewItem>()
                         val campaigns = contentResponse?.data ?: emptyList()
@@ -184,29 +203,24 @@ private fun GravityListView(
                             val payload = campaign.payload.firstOrNull() ?: continue
                             val content =
                                 payload.contents.sortedBy { it.step }.firstOrNull() ?: continue
-
                             contentItems.add(InlineListViewItem(campaign, content))
                         }
                         items = contentItems
-                    }
-                } catch (_: Throwable) {
-                    withContext(Dispatchers.Main) {
+                    },
+                    failed = { identity, _ ->
                         isLoading = false
                         changeHeight(0.0)
-                    }
-                    GravitySDK.instance.putInlineListViewCache(
-                        groupSelector,
-                        it,
-                        InlineViewCache(),
-                    )
-                }
+                        if (rules == null) sdk.putInlineListViewCache(groupSelector, it, InlineViewCache(), identity)
+                    },
+                )
             }
         }
     }
 
-    DisposableEffect(groupSelector) {
+    DisposableEffect(groupSelector, rules) {
         onDispose {
             pageContextProvider.removeListener()
+            request?.cancel()
         }
     }
 
@@ -317,7 +331,7 @@ private fun ItemView(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .conditional(width != null) {
@@ -346,6 +360,10 @@ private fun ItemView(
             )
         }
 
+        val scrollState = rememberScrollState()
+        val scrollGrid = content.hasProductsGrid() && constraints.hasBoundedHeight
+        val hasWeightedSpacer = scrollGrid && content.variables?.elements.orEmpty().any { it.type == ElementType.SPACER }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -357,7 +375,9 @@ private fun ItemView(
                         end = padding.right.dp,
                         bottom = padding.bottom.dp
                     )
-                },
+                }
+                .conditional(hasWeightedSpacer) { fillMaxHeight() }
+                .conditional(scrollGrid) { verticalScroll(scrollState) },
             horizontalAlignment = horizontalAlignment,
             verticalArrangement = verticalArrangement
         ) {
