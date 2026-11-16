@@ -81,6 +81,7 @@ import android.net.Network
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -471,27 +472,35 @@ class GravitySDK private constructor(
     /**
      * Loads the assistant start screen for the given page context.
      * Show the assistant entry point only after [AssistantPrepareResult.Ready].
+     * The product block builder and the action handler must be registered beforehand.
+     * Cancelling the calling coroutine throws [CancellationException];
+     * [AssistantPrepareResult.Cancelled] means the assistant was reset, for example by an identity change.
      */
     suspend fun prepareAssistant(
         assistantSelector: String,
         pageContext: PageContext,
         timeoutMillis: Long = 10_000,
     ): AssistantPrepareResult {
-        return try {
-            assistantController.prepare(
-                assistantSelector = assistantSelector,
-                pageContext = pageContext,
-                timeoutMillis = timeoutMillis,
-                options = options,
-                contentSettings = contentSettings,
-                customerUser = user,
-            )
-        } catch (_: CancellationException) {
-            AssistantPrepareResult.Cancelled
-        }
+        return assistantController.prepare(
+            assistantSelector = assistantSelector,
+            pageContext = pageContext,
+            timeoutMillis = timeoutMillis,
+            options = options,
+            contentSettings = contentSettings,
+            customerUser = user,
+        )
     }
 
+    /**
+     * Opens the prepared assistant chat over the given activity, which must be at least started.
+     * Must be called on the main thread; otherwise returns [AssistantOpenResult.InvalidPresenter].
+     */
     fun openAssistant(activityContext: Context): AssistantOpenResult {
+        if (!isMainThread()) {
+            Logger.e(TAG, "openAssistant must be called on the main thread")
+            return AssistantOpenResult.InvalidPresenter
+        }
+
         if (lockPresentationByAssistant) {
             Logger.i(TAG, "Assistant is already presented")
             return AssistantOpenResult.AlreadyOpen
@@ -504,6 +513,12 @@ class GravitySDK private constructor(
 
         val activity = findOwner<Activity>(activityContext)
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            return AssistantOpenResult.InvalidPresenter
+        }
+
+        val lifecycle = (activity as? LifecycleOwner)?.lifecycle
+        if (lifecycle != null && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            Logger.e(TAG, "Assistant presenter is not visible")
             return AssistantOpenResult.InvalidPresenter
         }
 
@@ -584,6 +599,11 @@ class GravitySDK private constructor(
 
     /** Closes the assistant if it is open. Must be called on the main thread. */
     fun closeAssistant() {
+        if (!isMainThread()) {
+            mainScope.launch { closeAssistant() }
+            return
+        }
+
         val dismissController = assistantDismissController ?: return
         assistantDismissController = null
         lockPresentationByAssistant = false
@@ -608,11 +628,17 @@ class GravitySDK private constructor(
     /**
      * Reports an impression or a tap on an assistant product card.
      * If the action requires it, closes the chat before invoking the [AssistantActionHandler].
+     * Must be called on the main thread; otherwise returns [AssistantInteractionResult.NotActionable].
      */
     fun performAssistantProductAction(
         product: AssistantProductRef,
         action: AssistantProductAction,
     ): AssistantInteractionResult {
+        if (!isMainThread()) {
+            Logger.e(TAG, "performAssistantProductAction must be called on the main thread")
+            return AssistantInteractionResult.NotActionable
+        }
+
         val plan = assistantController.planProductAction(product, action)
         val assistantAction = plan.action ?: return plan.result
 
@@ -630,13 +656,19 @@ class GravitySDK private constructor(
     }
 
     fun dispose() {
-        presentationGate.reset()
-        closeAssistant()
-        assistantController.reset()
-        ioScope.cancel()
-        mainScope.cancel()
-        presentationLockListener = null
+        mainScope.launch(Dispatchers.Main.immediate) {
+            presentationGate.reset()
+            closeAssistant()
+            assistantController.reset()
+            assistantController.productBlockBuilder = null
+            assistantController.actionHandler = null
+            ioScope.cancel()
+            mainScope.cancel()
+            presentationLockListener = null
+        }
     }
+
+    private fun isMainThread() = Looper.myLooper() == Looper.getMainLooper()
 
     private suspend fun handleCampaignIdsResponse(
         response: CampaignIdsResponse,

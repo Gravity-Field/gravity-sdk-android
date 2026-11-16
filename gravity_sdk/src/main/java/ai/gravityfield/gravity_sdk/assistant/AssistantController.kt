@@ -128,7 +128,9 @@ internal class AssistantController {
 
     /** Dialog step number used to build unique message and block ids. */
     private var turn = 0L
-    private var threadId: String? = null
+
+    /** Chat session id; a new one is created whenever the dialog is cleared. */
+    private var threadId = UUID.randomUUID().toString()
 
     /** Last question asked; resent by [retryLastQuestion]. */
     private var lastQuestion: String? = null
@@ -206,14 +208,17 @@ internal class AssistantController {
         openContext = null
     }
 
-    /** Ends the current dialog and returns to the start screen. */
+    /** Ends the current dialog and starts a new one on the start screen. */
     fun startNewChat() {
         endDialog()
     }
 
-    /** Ends the dialog; DialogEnd must be tracked before clearing, which discards the dialog scope. */
+    /**
+     * Ends the dialog, tracking DialogEnd if a question was asked.
+     * DialogEnd must be tracked before clearing, which discards the dialog scope.
+     */
     private fun endDialog() {
-        if (threadId != null) track(AssistantLifecycleEvent.DialogEnd)
+        if (dialogContext != null) track(AssistantLifecycleEvent.DialogEnd)
         clearDialog()
     }
 
@@ -223,7 +228,7 @@ internal class AssistantController {
         requestJob = null
 
         epoch++
-        threadId = null
+        threadId = UUID.randomUUID().toString()
         lastQuestion = null
         dialogContext = null
         usedBlockIds.clear()
@@ -307,8 +312,7 @@ internal class AssistantController {
         }
         dialogContext = context
 
-        val currentThreadId = threadId ?: UUID.randomUUID().toString().also { threadId = it }
-
+        val requestThreadId = threadId
         val requestEpoch = epoch
         val requestTurn = ++turn
 
@@ -316,7 +320,7 @@ internal class AssistantController {
             try {
                 val outcome = assistantRepository.generate(
                     ShoppingGenerateRequest(
-                        threadId = currentThreadId,
+                        threadId = requestThreadId,
                         resourceId = context.uid,
                         messages = listOf(ShoppingMessage(role = "user", content = message)),
                         runtimeContext = ShoppingRuntimeContext(
@@ -533,6 +537,9 @@ internal class AssistantController {
         }
         if (timeoutMillis <= 0) {
             return invalidConfiguration("timeoutMillis must be positive")
+        }
+        if (productBlockBuilder == null || actionHandler == null) {
+            return invalidConfiguration("Product block builder or action handler is not registered")
         }
 
         val myGeneration = generation.incrementAndGet()
