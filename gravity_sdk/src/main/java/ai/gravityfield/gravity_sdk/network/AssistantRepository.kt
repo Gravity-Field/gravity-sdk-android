@@ -12,7 +12,6 @@ import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
-import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -28,8 +27,6 @@ import kotlinx.serialization.json.encodeToJsonElement
 import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
-import io.ktor.client.plugins.logging.LogLevel as KtorLogLevel
-import io.ktor.client.plugins.logging.Logger as KtorLogger
 
 private const val ASSISTANT_BASE_URL = "https://shopping-assistant-api.gravityfield.ai"
 private const val GENERATE = "/shopping/generate"
@@ -101,14 +98,7 @@ internal class AssistantRepository private constructor() {
             requestTimeoutMillis = 120_000
         }
 
-        install(Logging) {
-            logger = object : KtorLogger {
-                override fun log(message: String) {
-                    Logger.d(prefix = "HTTP", message)
-                }
-            }
-            level = KtorLogLevel.ALL
-        }
+        install(SafeHttpDiagnostics)
     }
 
     suspend fun generate(request: ShoppingGenerateRequest): ShoppingGenerateOutcome {
@@ -126,15 +116,15 @@ internal class AssistantRepository private constructor() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: HttpRequestTimeoutException) {
-            failure(AssistantErrorCode.Timeout, e.message)
+            failure(AssistantErrorCode.Timeout, e.javaClass.simpleName)
         } catch (e: ConnectTimeoutException) {
-            failure(AssistantErrorCode.Timeout, e.message)
+            failure(AssistantErrorCode.Timeout, e.javaClass.simpleName)
         } catch (e: SocketTimeoutException) {
-            failure(AssistantErrorCode.Timeout, e.message)
+            failure(AssistantErrorCode.Timeout, e.javaClass.simpleName)
         } catch (e: IOException) {
-            failure(AssistantErrorCode.Network, e.message)
+            failure(AssistantErrorCode.Network, e.javaClass.simpleName)
         } catch (e: Exception) {
-            failure(AssistantErrorCode.InvalidResponse, e.message)
+            failure(AssistantErrorCode.InvalidResponse, e.javaClass.simpleName)
         }
     }
 

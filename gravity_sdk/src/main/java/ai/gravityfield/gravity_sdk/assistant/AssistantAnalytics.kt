@@ -3,8 +3,8 @@ package ai.gravityfield.gravity_sdk.assistant
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.CustomEvent
 import ai.gravityfield.gravity_sdk.models.PageContext
-import ai.gravityfield.gravity_sdk.models.User
 import ai.gravityfield.gravity_sdk.network.GravityRepository
+import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.utils.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +45,7 @@ internal enum class AssistantLifecycleEvent(val eventName: String) {
  */
 internal data class AssistantEventScope(
     val pageContext: PageContext,
-    val customerUser: User?,
+    val identity: SessionManager.Request,
     val campaignId: String?,
     val threadId: String?,
 )
@@ -72,10 +72,6 @@ internal class AssistantAnalytics private constructor() {
         val raisedAt = Date()
         val options = GravitySDK.instance.currentOptions
 
-        // Resolve the anonymous user now: by send time prefs may already hold another user.
-        val customerUser = eventScope.customerUser
-            ?: GravityRepository.instance.userForRequest(null)
-
         val props = buildMap<String, String> {
             eventScope.threadId?.let { put("threadId", it) }
             messageId?.let { put("messageId", it) }
@@ -95,7 +91,7 @@ internal class AssistantAnalytics private constructor() {
                 raisedAt = raisedAt,
                 pageContext = eventScope.pageContext,
                 options = options,
-                customerUser = customerUser,
+                identity = eventScope.identity,
             )
 
             val outcome = if (response != null) "sent" else "failed"

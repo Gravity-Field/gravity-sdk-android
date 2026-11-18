@@ -1,17 +1,15 @@
 package ai.gravityfield.gravity_sdk
 
+import ai.gravityfield.gravity_sdk.GravitySDK.Companion.initialize
 import ai.gravityfield.gravity_sdk.assistant.AssistantController
-import ai.gravityfield.gravity_sdk.session.SessionManager
-import ai.gravityfield.gravity_sdk.prefs.Prefs
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.Action
 import ai.gravityfield.gravity_sdk.models.CampaignContent
 import ai.gravityfield.gravity_sdk.models.CancelEvent
 import ai.gravityfield.gravity_sdk.models.ContentCloseEngagement
 import ai.gravityfield.gravity_sdk.models.ContentEngagement
-import ai.gravityfield.gravity_sdk.models.ContentLoadEvent
 import ai.gravityfield.gravity_sdk.models.ContentImpressionEngagement
-import ai.gravityfield.gravity_sdk.models.RtRule
+import ai.gravityfield.gravity_sdk.models.ContentLoadEvent
 import ai.gravityfield.gravity_sdk.models.ContentSettings
 import ai.gravityfield.gravity_sdk.models.ContentVisibleImpressionEngagement
 import ai.gravityfield.gravity_sdk.models.CopyEvent
@@ -30,6 +28,7 @@ import ai.gravityfield.gravity_sdk.models.ProductClickEngagement
 import ai.gravityfield.gravity_sdk.models.ProductEngagement
 import ai.gravityfield.gravity_sdk.models.ProductVisibleImpressionEngagement
 import ai.gravityfield.gravity_sdk.models.RequestPushEvent
+import ai.gravityfield.gravity_sdk.models.RtRule
 import ai.gravityfield.gravity_sdk.models.Slot
 import ai.gravityfield.gravity_sdk.models.TemplateSystemName
 import ai.gravityfield.gravity_sdk.models.TrackingEvent
@@ -52,17 +51,19 @@ import ai.gravityfield.gravity_sdk.network.CampaignIdsResponse
 import ai.gravityfield.gravity_sdk.network.ContentResponse
 import ai.gravityfield.gravity_sdk.network.EngagementTransport
 import ai.gravityfield.gravity_sdk.network.GravityRepository
+import ai.gravityfield.gravity_sdk.prefs.Prefs
+import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.ui.GravityAssistantContent
 import ai.gravityfield.gravity_sdk.ui.GravityBottomSheetContent
 import ai.gravityfield.gravity_sdk.ui.GravityFullScreenContent
 import ai.gravityfield.gravity_sdk.ui.GravityModalContent
-import ai.gravityfield.gravity_sdk.ui.SnackbarVisibilityDetector
 import ai.gravityfield.gravity_sdk.ui.GravitySnackbarContent1
 import ai.gravityfield.gravity_sdk.ui.GravitySnackbarContent2
-import ai.gravityfield.gravity_sdk.ui.hasProductsGrid
 import ai.gravityfield.gravity_sdk.ui.LocalModalImpression
 import ai.gravityfield.gravity_sdk.ui.LocalPresentationAnalytics
 import ai.gravityfield.gravity_sdk.ui.PresentationAnalytics
+import ai.gravityfield.gravity_sdk.ui.SnackbarVisibilityDetector
+import ai.gravityfield.gravity_sdk.ui.hasProductsGrid
 import ai.gravityfield.gravity_sdk.ui.product_view_builder.ProductViewBuilder
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import ai.gravityfield.gravity_sdk.utils.DeviceUtils
@@ -81,7 +82,6 @@ import ai.gravityfield.gravity_sdk.utils.VisibleImpressionStore
 import ai.gravityfield.gravity_sdk.utils.finishVisibleImpression
 import android.app.Activity
 import android.app.Application
-import android.os.Bundle
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -92,25 +92,27 @@ import android.net.Network
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams
 import android.view.ViewGroup.MarginLayoutParams
-import androidx.activity.OnBackPressedDispatcherOwner
 import android.view.WindowManager
+import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.compose.BackHandler
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -120,16 +122,14 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalView
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -148,13 +148,6 @@ import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import java.io.File
-import java.lang.ref.WeakReference
-import java.security.MessageDigest
-import java.util.Date
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -174,6 +167,7 @@ import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import java.util.Date
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 typealias ProductFilter = (Slot) -> Boolean
 typealias GravityEventCallback = (TrackingEvent) -> Unit
@@ -441,10 +435,13 @@ class GravitySDK private constructor(
 
     fun setUser(userId: String, sessionId: String) {
         requireInitialized()
-        presentationGate.scoped {
-            if (user?.custom != userId || user?.ses != sessionId) invalidateUserContent()
+        val changed = presentationGate.scoped {
+            val changed = user?.custom != userId || user?.ses != sessionId
+            if (changed) invalidateUserContent()
             sessions.setUser(userId, sessionId)
+            changed
         }
+        if (changed) resetAssistantForNewUser()
     }
 
     private fun invalidateUserContent() {
@@ -452,6 +449,15 @@ class GravitySDK private constructor(
         presentationRevision.invalidate()
         inlineViewCache.clear()
         inlineListViewCache.clear()
+    }
+
+    /** Closes the chat before the reset: close analytics needs the dialog context that reset() erases. */
+    private fun resetAssistantForNewUser() {
+        // Must be Main.immediate: a queued dispatch would cancel a prepareAssistant started right after the user change.
+        mainScope.launch(Dispatchers.Main.immediate) {
+            closeAssistant()
+            assistantController.reset()
+        }
     }
 
     /**
@@ -506,10 +512,12 @@ class GravitySDK private constructor(
     // A retained pre-initialization instance must invalidate the current SDK's content too.
     private fun beginUserChange(change: () -> SessionManager.Change): SessionManager.Change {
         val sdk = _instance ?: return change()
-        return sdk.presentationGate.scoped {
+        val result = sdk.presentationGate.scoped {
             sdk.invalidateUserContent()
             change()
         }
+        sdk.resetAssistantForNewUser()
+        return result
     }
 
     /**
@@ -762,7 +770,7 @@ class GravitySDK private constructor(
             timeoutMillis = timeoutMillis,
             options = options,
             contentSettings = contentSettings,
-            customerUser = user,
+            identity = userIdentitySnapshot(),
         )
     }
 
@@ -823,8 +831,10 @@ class GravitySDK private constructor(
             dismissController.dismiss()
         }
 
+        val host = InAppHost(activity)
+
         showOverlay(
-            activity = activity,
+            host = host,
             dismissController = dismissController,
             onBack = ::dismiss,
             onDetach = {
@@ -930,14 +940,15 @@ class GravitySDK private constructor(
         return plan.result
     }
 
+    /** Releases the instance. Must be called on the main thread. */
     fun dispose() {
+        requireInitialized()
+        presentationGate.scoped {
+            headlessDisposed = true
+            headlessGeneration++
+        }
+        presentationGate.reset()
         mainScope.launch(Dispatchers.Main.immediate) {
-            requireInitialized()
-            presentationGate.scoped {
-                headlessDisposed = true
-                headlessGeneration++
-            }
-            presentationGate.reset()
             closeAssistant()
             assistantController.reset()
             assistantController.productBlockBuilder = null

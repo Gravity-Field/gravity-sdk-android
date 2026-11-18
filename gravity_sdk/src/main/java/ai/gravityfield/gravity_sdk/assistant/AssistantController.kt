@@ -4,7 +4,6 @@ import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.ContentSettings
 import ai.gravityfield.gravity_sdk.models.Options
 import ai.gravityfield.gravity_sdk.models.PageContext
-import ai.gravityfield.gravity_sdk.models.User
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantAction
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantActionHandler
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantError
@@ -27,6 +26,7 @@ import ai.gravityfield.gravity_sdk.network.ShoppingGenerateOutcome
 import ai.gravityfield.gravity_sdk.network.ShoppingGenerateRequest
 import ai.gravityfield.gravity_sdk.network.ShoppingMessage
 import ai.gravityfield.gravity_sdk.network.ShoppingRuntimeContext
+import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.utils.Logger
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +62,8 @@ internal data class AssistantDialogContext(
     /** Campaign of the start screen, reported in dialog analytics. */
     val campaignId: String?,
 
-    /** User that dialog events are attributed to, with the canonical [uid]. */
-    val eventUser: User,
+    /** Identity that dialog events are attributed to, even after the user changes. */
+    val identity: SessionManager.Request,
 )
 
 /** Result of the last successful preparation: the start screen and the context for the next dialog. */
@@ -242,7 +242,7 @@ internal class AssistantController {
         val context = dialogContext ?: openContext ?: config?.context ?: return null
         return AssistantEventScope(
             pageContext = context.pageContext,
-            customerUser = context.eventUser,
+            identity = context.identity,
             campaignId = context.campaignId,
             threadId = threadId,
         )
@@ -530,7 +530,7 @@ internal class AssistantController {
         timeoutMillis: Long,
         options: Options,
         contentSettings: ContentSettings,
-        customerUser: User?,
+        identity: SessionManager.Request,
     ): AssistantPrepareResult {
         if (assistantSelector.isBlank()) {
             return invalidConfiguration("assistantSelector is blank")
@@ -552,7 +552,7 @@ internal class AssistantController {
         suspend fun finish(result: () -> AssistantPrepareResult): AssistantPrepareResult =
             withContext(Dispatchers.Main) {
                 outdated(myGeneration, myResets) ?: result().also {
-                    reportPrepareFailure(it, pageContext, customerUser)
+                    reportPrepareFailure(it, pageContext, identity)
                 }
             }
 
@@ -564,7 +564,7 @@ internal class AssistantController {
                             selector = assistantSelector,
                             options = options,
                             contentSettings = contentSettings,
-                            customerUser = customerUser,
+                            identity = identity,
                             pageContext = pageContext,
                         )?.data
                     )
@@ -572,7 +572,7 @@ internal class AssistantController {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Logger.e(TAG, "prepareAssistant failed: ${e.message}", e)
+                Logger.e(TAG, "prepareAssistant failed: ${e.javaClass.simpleName}")
                 return finish {
                     AssistantPrepareResult.Failure(
                         AssistantError(AssistantErrorCode.Network, e.message)
@@ -643,9 +643,8 @@ internal class AssistantController {
                 }
             }
 
-            val knownUser = repository.userForRequest(customerUser)
             val uid = response.user?.uid?.takeIf { it.isNotBlank() }
-                ?: knownUser.uid?.takeIf { it.isNotBlank() }
+                ?: repository.userForRequest(identity.customUser).uid?.takeIf { it.isNotBlank() }
             if (uid == null) {
                 return finish {
                     AssistantPrepareResult.Failure(
@@ -677,11 +676,7 @@ internal class AssistantController {
                     uid = uid,
                     pageContext = pageContext,
                     campaignId = campaignId,
-                    eventUser = User(
-                        uid = uid,
-                        custom = customerUser?.custom,
-                        ses = customerUser?.ses ?: response.user?.ses ?: knownUser.ses,
-                    ),
+                    identity = identity,
                 ),
             )
 
@@ -704,7 +699,7 @@ internal class AssistantController {
     private fun reportPrepareFailure(
         result: AssistantPrepareResult,
         pageContext: PageContext,
-        customerUser: User?,
+        identity: SessionManager.Request,
     ) {
         if (result !is AssistantPrepareResult.Failure) return
 
@@ -716,7 +711,7 @@ internal class AssistantController {
             event = AssistantLifecycleEvent.Error,
             eventScope = AssistantEventScope(
                 pageContext = pageContext,
-                customerUser = customerUser,
+                identity = identity,
                 campaignId = null,
                 threadId = null,
             ),
