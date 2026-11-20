@@ -144,6 +144,7 @@ import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
 import ai.gravityfield.gravity_sdk.outbox.EventOutbox
+import ai.gravityfield.gravity_sdk.outbox.EventQueueProcess
 import ai.gravityfield.gravity_sdk.outbox.FileEventQueueStore
 import java.util.Date
 import java.util.concurrent.TimeUnit
@@ -200,6 +201,8 @@ class GravitySDK private constructor(
         @Volatile private var configuredOfflineQueue = OfflineQueueSettings()
         /** Tests: the foreground state [initialize] gives the queue, instead of the process importance. */
         @Volatile internal var initialForegroundForTests: Boolean? = null
+        /** Tests: the name of this process, instead of the one Android gives ([EventQueueProcess]). */
+        @Volatile internal var processNameForTests: String? = null
         private val userIdListenerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
         /** UID methods are available before [initialize]; storage calls await its Context. */
@@ -308,6 +311,12 @@ class GravitySDK private constructor(
     }
     // Resolve noBackupFilesDir off the main thread only: Android may create that directory.
     private fun eventQueueFile() = File(applicationContext.noBackupFilesDir, "gravity-events/$queueFileName.json")
+    // A6 (decision В1): only the app's main process owns the queue; another one sends online only.
+    private val ownsEventQueue by lazy {
+        EventQueueProcess.isMain(applicationContext) {
+            processNameForTests ?: EventQueueProcess.currentProcessName(applicationContext)
+        }
+    }
     internal val eventOutbox by lazy {
         EventOutbox.open(applicationContext.applicationInfo.dataDir + ":" + queueFileName) {
             EventOutbox(
@@ -323,6 +332,7 @@ class GravitySDK private constructor(
                 // Runs in deep sleep too: a pause begun before the screen went off goes on from
                 // where it was (row 18), not from where nanoTime stopped.
                 retryClock = { SystemClock.elapsedRealtime() },
+                ownsQueue = ownsEventQueue,
             )
         }
     }
@@ -378,6 +388,8 @@ class GravitySDK private constructor(
         } catch (_: Exception) { true }
     }
     private fun startEventQueueRuntime() {
+        // Outside the main process there is no queue to run: no loop, no foreground tracking.
+        if (!ownsEventQueue) return
         (applicationContext as? Application)?.registerActivityLifecycleCallbacks(foregroundCallbacks)
         eventOutbox.setForeground(initiallyForeground())
         eventOutbox.start(eventQueueScope)
@@ -389,7 +401,11 @@ class GravitySDK private constructor(
     }
     internal fun wakeEventQueue() { eventOutbox.onRequestSucceeded() }
 
-    /** Process-wide; a change wakes the queue and ends only a network pause. */
+    /**
+     * Process-wide; a change wakes the queue and ends only a network pause. Only the app's main
+     * process keeps the queue: in another process (`android:process`) each event gets one online
+     * attempt and is never written to disk, as with `enabled = false`.
+     */
     var offlineQueueSettings: OfflineQueueSettings
         get() = configuredOfflineQueue
         set(value) {
@@ -405,6 +421,7 @@ class GravitySDK private constructor(
      * Sends go out at most 5 per second, and the call returns once the queue is empty or a send
      * fails: a full queue of 500 events takes about 100 s. In the background (no Activity
      * started) it sends one event and returns; the rest goes out when the app comes back.
+     * Outside the app's main process there is no queue and the call does nothing.
      */
     suspend fun flushQueue() { requireInitialized(); eventOutbox.flush() }
 
@@ -417,10 +434,13 @@ class GravitySDK private constructor(
      * is not ended: an event raised after the call waits for it too. A pause after a network or
      * configuration error is. A modal WRIMP waiting for delivery stays, with its own retry: it
      * keeps the campaign from being shown again until the server confirms the impression or
-     * 24 hours pass. Throws when storage refused to remove the events.
+     * 24 hours pass. Throws when storage refused to remove the events. Outside the app's main
+     * process the call does nothing: the queue files belong to the main process.
      */
     suspend fun clearQueue() {
         requireInitialized()
+        // Outside the main process the queue files are the main process's: none is touched.
+        if (!ownsEventQueue) return
         var failure: Throwable? = null
         try { EventOutbox.clearAll() } catch (error: Throwable) { failure = error }
         // Even when a queue failed or the caller was cancelled: other namespaces' files still go.
@@ -435,7 +455,10 @@ class GravitySDK private constructor(
         failure?.let { throw it }
     }
 
-    /** Events of the current API key and section waiting in the offline queue; a modal WRIMP is not counted. */
+    /**
+     * Events of the current API key and section waiting in the offline queue; a modal WRIMP is not
+     * counted. Always 0 outside the app's main process, which alone keeps the queue.
+     */
     suspend fun getPendingDeliveries(): Int { requireInitialized(); return eventOutbox.pendingCount() }
 
     private fun currentIdentity(): String? = identity(GravityRepository.instance.userForRequest(user))

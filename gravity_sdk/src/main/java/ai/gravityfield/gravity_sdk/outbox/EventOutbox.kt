@@ -61,6 +61,12 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
  * makes one send. A pause keeps its end on [retryClock], which the SDK takes from
  * `SystemClock.elapsedRealtime()` (it runs in deep sleep too), so on the return the queue waits
  * for what is left of it.
+ *
+ * Processes (A6, decision В1): only the app's main process owns the queue ([EventQueueProcess]).
+ * In another one ([ownsQueue] false) the queue acts as if disabled: every event gets one online
+ * attempt, reported like one outside the queue, and [store] is never touched (no read, prune,
+ * clamp, write or clear), since the files and their fixed `.tmp` name are the main process's.
+ * [pendingCount] is 0, [flush] and [clear] do nothing, and [start] runs no loop.
  */
 internal class EventOutbox(
     private val store: EventQueueStore,
@@ -77,6 +83,8 @@ internal class EventOutbox(
     private val paceMillis: Long = 200L,
     /** The pacing wait (row 19); tests make it elapse at once without touching pauses. */
     private val sleep: suspend (Long) -> Unit = { delay(it) },
+    /** False in a process other than the app's main one: no queue, no storage (decision В1). */
+    private val ownsQueue: Boolean = true,
 ) {
     companion object {
         /** Attempts an entry must have had before the retry budget can drop it. */
@@ -116,8 +124,8 @@ internal class EventOutbox(
         }
 
         /** The file names the queues open in this process write ([EventQueueStore.files]); reads them on this thread. */
-        fun openFiles(): Set<String> =
-            synchronized(this) { outboxes.values.toList() }.flatMapTo(mutableSetOf()) { it.store.files() }
+        fun openFiles(): Set<String> = synchronized(this) { outboxes.values.toList() }
+            .filter { it.ownsQueue }.flatMapTo(mutableSetOf()) { it.store.files() }
     }
 
     private val pause = EventQueuePause(retryClock, jitter)
@@ -207,7 +215,13 @@ internal class EventOutbox(
         return true
     }
 
-    fun start(scope: CoroutineScope): Job = scope.launch(dispatcher) {
+    /** The queue loop; none outside the main process ([ownsQueue]). */
+    fun start(scope: CoroutineScope): Job {
+        if (!ownsQueue) return Job().apply { complete() }
+        return run(scope)
+    }
+
+    private fun run(scope: CoroutineScope): Job = scope.launch(dispatcher) {
         while (isActive) {
             flush(force = false)
             idle()
@@ -224,7 +238,7 @@ internal class EventOutbox(
     private suspend fun idle() {
         while (true) {
             val wait = if (!foreground) null else state.withLock {
-                if (!settings().enabled) null
+                if (!queueEnabled()) null
                 else if (storageFailures > 0 && storageRetryAt > retryClock()) storageRetryAt - retryClock()
                 else if (!loaded || dirty || staged.isNotEmpty()) 1000L
                 else if (entries.any { it.id !in fresh }) pause.remainingMillis().coerceAtLeast(1L)
@@ -269,7 +283,7 @@ internal class EventOutbox(
 
     private suspend fun reserveLocked(entry: QueuedEvent, expectedEpoch: Long): EventReservation? =
         state.withLock {
-            if (generation != expectedEpoch || !settings().enabled) return@withLock null
+            if (generation != expectedEpoch || !queueEnabled()) return@withLock null
             if (!fitsOnDisk(entry.body)) {
                 if (tooLargeReported.compareAndSet(false, true)) report(QueueReport.BodyTooLarge)
                 return@withLock EventReservation(entry.id, generation, false, entry)
@@ -344,7 +358,7 @@ internal class EventOutbox(
 
     /** Writes [entry] once more for [sendThenWrite]; true when it is durable in the queue now. */
     private fun writeAgain(entry: QueuedEvent, owner: Long): Boolean {
-        if (generation != owner || !settings().enabled) return false
+        if (generation != owner || !queueEnabled()) return false
         if (!fitsOnDisk(entry.body)) {
             // Binding the user made the body too large (row 12).
             if (tooLargeReported.compareAndSet(false, true)) report(QueueReport.BodyTooLarge)
@@ -356,6 +370,9 @@ internal class EventOutbox(
         staged = staged.filterNot { it.id == entry.id }
         return false
     }
+
+    /** Whether events go through the queue: in the main process, while the settings enable it. */
+    private fun queueEnabled(): Boolean = ownsQueue && settings().enabled
 
     private fun fitsOnDisk(body: String): Boolean =
         body.length <= MAX_PERSISTED_BODY_BYTES / 3 || body.toByteArray(Charsets.UTF_8).size <= MAX_PERSISTED_BODY_BYTES
@@ -395,7 +412,7 @@ internal class EventOutbox(
         body: String, raisedAtMillis: Long, expectedEpoch: Long = epoch, owner: EventOwner? = null,
     ): String? = withContext(dispatcher) {
         if (state.withLock { generation != expectedEpoch }) return@withContext null
-        if (!settings().enabled) {
+        if (!queueEnabled()) {
             val entry = QueuedEvent(body = body, createdAtMillis = raisedAtMillis)
             val response = sendWithoutQueue(entry)
             return@withContext state.withLock { response.takeIf { generation == expectedEpoch } }
@@ -412,13 +429,16 @@ internal class EventOutbox(
      * sent and the call returns.
      */
     suspend fun flush(force: Boolean = true) = withContext(dispatcher) {
+        if (!ownsQueue) return@withContext
         drain.withLock {
             if (!force || state.withLock { pause.liftForFlush() }) drainLocked(force)
         }
         Unit
     }
 
+    /** Entries waiting; 0 without touching the store outside the main process ([ownsQueue]). */
     suspend fun pendingCount(): Int = withContext(dispatcher) {
+        if (!ownsQueue) return@withContext 0
         try {
             state.withLock {
                 persistSafely()
@@ -436,6 +456,8 @@ internal class EventOutbox(
      * Prune drops found before the clear are reported now, so no later summary seems to follow it.
      */
     suspend fun clear() = withContext(dispatcher) {
+        // Outside the main process there is nothing of this process's to clear (decision В1).
+        if (!ownsQueue) return@withContext
         try { clearLocked() } finally { reportDrops() }
     }
 
@@ -460,7 +482,7 @@ internal class EventOutbox(
     }
 
     /**
-     * One send outside the queue (queue disabled, entry not durable): no pause and no attempt
+     * One send outside the queue (queue disabled, entry not durable, not the main process): no pause and no attempt
      * count, but the failure is reported by the same rules as a queued one (row 14).
      */
     private suspend fun sendWithoutQueue(entry: QueuedEvent): String? {
@@ -505,7 +527,7 @@ internal class EventOutbox(
             var sent = false
             // When the previous send of this pass began, on [retryClock].
             var lastSendAt: Long? = null
-            while (settings().enabled) {
+            while (queueEnabled()) {
                 if (sent && !foreground) return
                 val lease = state.withLock {
                     if (!force && storageFailures > 0 && storageRetryAt > retryClock()) return@withLock null

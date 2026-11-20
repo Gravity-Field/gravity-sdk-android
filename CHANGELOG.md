@@ -28,6 +28,8 @@
 
 - Send queued `/event` requests at most 5 per second, so `flushQueue` over a full queue of 500 events takes about 100 s, and stop the queue's timers while no Activity is started: a delivery pass stops after the event being sent, `flushQueue` in the background sends one event, and a pause keeps its end through device sleep and goes on when the app returns.
 
+- Keep the `/event` queue in the app's main process only: in another process (`android:process`, such as `:push`) each event is sent online once without being written to disk, as with `enabled = false`, and is reported by the same rules on failure; there `getPendingDeliveries` returns 0, `flushQueue` and `clearQueue` do nothing, and the main process's queue files are never read, changed or removed.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.
