@@ -2,6 +2,8 @@ package ai.gravityfield.gravity_sdk.utils
 
 import ai.gravityfield.gravity_sdk.models.internal.LogMessageLevel
 import ai.gravityfield.gravity_sdk.network.GravityRepository
+import ai.gravityfield.gravity_sdk.network.ReportPolicy
+import ai.gravityfield.gravity_sdk.network.ReportVerdict
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
@@ -48,7 +50,10 @@ internal object Logger {
 
     /**
      * Logs an error and, with [sendToBack], reports it to sdk-sentry (one report per type per
-     * launch). [cause] is the failure being reported; [extra] goes to the report's `extra`.
+     * launch). [cause] is the failure being reported: [ReportPolicy] drops the report for a network
+     * failure, HTTP 499 or 404 on `/choose`, and turns a TLS failure into one warning per launch.
+     * [cause] only decides whether and how to report, so the message must say what failed
+     * without exception text. [extra] goes to the report's `extra`.
      */
     fun e(
         prefix: String,
@@ -64,18 +69,10 @@ internal object Logger {
         }
 
         if (!sendToBack) return
-        // Resolve the target at the call, not when the background send starts.
-        val target = reportTarget
-        report {
-            target().sendErrorMessage(
-                message = fullMessage,
-                stacktrace = throwable?.stackTraceToString() ?: "",
-                extra = extra,
-            )
-        }
+        send(fullMessage, throwable?.stackTraceToString() ?: "", LogMessageLevel.ERROR, extra, cause)
     }
 
-    /** Logs a warning locally and reports it to sdk-sentry with level `warning`. */
+    /** Logs a warning locally and reports it to sdk-sentry with level `warning`, under the same policy. */
     fun warning(
         prefix: String,
         message: String,
@@ -86,15 +83,36 @@ internal object Logger {
         if (LogLevel.INFO.priority >= logLevel.priority) {
             Log.w(TAG, fullMessage)
         }
+        send(fullMessage, "", LogMessageLevel.WARNING, extra, cause)
+    }
 
+    /**
+     * Reports an already logged failure to [reportTarget], applying [ReportPolicy] to [cause].
+     * Returns the background send, or null when nothing is sent.
+     */
+    internal fun send(
+        fullMessage: String,
+        stacktrace: String,
+        level: LogMessageLevel = LogMessageLevel.ERROR,
+        extra: Map<String, String> = emptyMap(),
+        cause: Throwable? = null,
+    ): Job? {
+        // Resolve the target at the call, not when the background send starts.
         val target = reportTarget
-        report {
-            target().sendErrorMessage(
-                message = fullMessage,
-                stacktrace = "",
-                level = LogMessageLevel.WARNING,
-                extra = extra,
-            )
+        return when (ReportPolicy.verdictFor(cause)) {
+            ReportVerdict.SKIP -> null
+            // A constant message is one type, so the per-launch limit lets one warning through.
+            ReportVerdict.TLS_ONCE -> report {
+                target().sendErrorMessage(
+                    message = "[${ReportPolicy.TLS_PREFIX}] ${ReportPolicy.TLS_MESSAGE}",
+                    stacktrace = "",
+                    level = LogMessageLevel.WARNING,
+                    extra = mapOf("error" to (ReportPolicy.tlsCause(cause!!) ?: cause).javaClass.simpleName),
+                )
+            }
+            ReportVerdict.SEND -> report {
+                target().sendErrorMessage(message = fullMessage, stacktrace = stacktrace, level = level, extra = extra)
+            }
         }
     }
 

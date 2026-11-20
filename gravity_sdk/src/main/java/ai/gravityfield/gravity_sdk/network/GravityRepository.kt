@@ -57,7 +57,7 @@ import io.ktor.http.content.TextContent
 import java.util.Date
 
 private const val BASE_URL = "https://evs-01.gravityfield.ai/v2"
-private const val CHOOSE = "/choose"
+internal const val CHOOSE = "/choose"
 private const val VISIT = "/visit"
 private const val EVENT = "/event"
 
@@ -73,12 +73,15 @@ internal class GravityRepository(
 ) {
 
     companion object {
-        val sessionManager = SessionManager(Prefs) {
-            Logger.e(TAG, "Cannot persist server UID: ${it.message}", it)
-        }.apply {
+        val sessionManager = SessionManager(Prefs) { reportUidStorageFailure(it) }.apply {
             onEventLifetimeFailure = { Logger.e(TAG, "Event identity lifetime unavailable: ${it.javaClass.simpleName}", sendToBack = false) }
         }
         private val _instance by lazy { GravityRepository() }
+
+        /** A disk failure: an IOException here is not a network failure, so it is not the cause. */
+        internal fun reportUidStorageFailure(error: Exception) {
+            Logger.e(TAG, "Cannot persist server UID: ${error.javaClass.simpleName}", error, cause = null)
+        }
 
         val instance: GravityRepository
             get() = _instance
@@ -174,11 +177,11 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e))
+            Logger.e(TAG, httpFailure(e), cause = e)
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
-            Logger.e(TAG, "visit failed: ${e.javaClass.simpleName}")
+            Logger.e(TAG, "visit failed: ${e.javaClass.simpleName}", cause = e)
             null
         }
     }
@@ -214,11 +217,11 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e))
+            Logger.e(TAG, httpFailure(e), cause = e)
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
-            Logger.e(TAG, "event failed: ${e.javaClass.simpleName}")
+            Logger.e(TAG, "event failed: ${e.javaClass.simpleName}", cause = e)
             null
         }
     }
@@ -257,11 +260,11 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e))
+            Logger.e(TAG, httpFailure(e), cause = e)
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
-            Logger.e(TAG, "chooseByCampaignIdWithDetails failed: ${e.javaClass.simpleName}")
+            Logger.e(TAG, "chooseByCampaignIdWithDetails failed: ${e.javaClass.simpleName}", cause = e)
             null
         }
     }
@@ -300,11 +303,11 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e))
+            Logger.e(TAG, httpFailure(e), cause = e)
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
-            Logger.e(TAG, "chooseBySelectorWithDetails failed: ${e.javaClass.simpleName}")
+            Logger.e(TAG, "chooseBySelectorWithDetails failed: ${e.javaClass.simpleName}", cause = e)
             null
         }
     }
@@ -343,11 +346,11 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e))
+            Logger.e(TAG, httpFailure(e), cause = e)
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
-            Logger.e(TAG, "chooseByGroup failed: ${e.javaClass.simpleName}")
+            Logger.e(TAG, "chooseByGroup failed: ${e.javaClass.simpleName}", cause = e)
             null
         }
     }
@@ -371,7 +374,8 @@ internal class GravityRepository(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (failure == null) failure = error
+                // A server failure of one URL is not hidden behind a network failure of another.
+                failure = ReportPolicy.moreReportable(failure, error) as Exception
             }
         }
         failure?.let { throw it }
@@ -477,8 +481,9 @@ internal class GravityRepository(
         val local = if (error is ai.gravityfield.gravity_sdk.outbox.EventQueueDrop)
             "$message (count ${error.count})" else message
         Logger.e(TAG, local, sendToBack = false)
-        // Stable text deduplicates retries/batches; counts stay useful in local logs.
-        return Logger.report { sendErrorMessage("[$TAG] $message", "") }
+        // Stable text deduplicates retries/batches; counts stay useful in local logs. A network
+        // failure of a queued send is not reported (ReportPolicy).
+        return Logger.send("[$TAG] $message", "", cause = error)
     }
 
     internal fun prepareEventDelivery(): EventSubmission? {

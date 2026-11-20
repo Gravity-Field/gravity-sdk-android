@@ -37,6 +37,29 @@ class VisibleImpressionDeliveryTest {
         assertEquals(4, counts["bad"]!!.get())
     }
 
+    /** "503, then a network failure" keeps the 503 as the failure to report (Flutter `_withRetry`). */
+    @Test fun failureNamesTheFirstServerErrorOverLaterNetworkErrors() = runBlocking {
+        var count = 0
+        val delivery = VisibleImpressionDelivery(send = {
+            if (++count == 1) throw ai.gravityfield.gravity_sdk.network.EngagementHttpException(503)
+            throw java.net.ConnectException("refused")
+        }, retryable = ai.gravityfield.gravity_sdk.network.EngagementTransport::isRetryable, pause = {})
+        var failure: Throwable? = null
+        assertFalse(delivery.deliver(listOf("event")) { failure = it })
+        assertEquals(3, count)
+        assertEquals(503, (failure as ai.gravityfield.gravity_sdk.network.EngagementHttpException).status)
+    }
+
+    @Test fun onlyNetworkFailuresNameTheLastOne() = runBlocking {
+        val delivery = VisibleImpressionDelivery(send = { throw java.net.ConnectException("refused") }, pause = {})
+        var failure: Throwable? = null
+        assertFalse(delivery.deliver(listOf("event")) { failure = it })
+        assertTrue(failure is java.net.ConnectException)
+        var waiterFailure: Throwable? = null
+        assertTrue(VisibleImpressionDelivery(send = {}).deliver(listOf("event")) { waiterFailure = it })
+        assertNull("success reports no failure", waiterFailure)
+    }
+
     @Test fun permanentErrorAndEmptyUrlsCannotAcknowledge() = runBlocking {
         var count = 0
         val delivery = VisibleImpressionDelivery(send = { count++; throw IllegalArgumentException() }, retryable = { false }, pause = { fail("No retry expected") })

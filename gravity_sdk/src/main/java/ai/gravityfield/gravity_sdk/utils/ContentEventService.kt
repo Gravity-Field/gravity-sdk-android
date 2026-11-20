@@ -10,6 +10,7 @@ import ai.gravityfield.gravity_sdk.models.ContentLoadEvent
 import ai.gravityfield.gravity_sdk.models.ContentVisibleImpressionEvent
 import ai.gravityfield.gravity_sdk.models.User
 import ai.gravityfield.gravity_sdk.network.Campaign
+import ai.gravityfield.gravity_sdk.network.EngagementHttpException
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -83,11 +84,13 @@ internal class ContentEventService private constructor() {
             return
         }
         scope.launch {
-            if (sdk.visibleImpressionDelivery.deliver(event.urls)) {
+            var failure: Throwable? = null
+            if (sdk.visibleImpressionDelivery.deliver(event.urls) { failure = it }) {
                 if (action != Action.VISIBLE_IMPRESSION) return@launch
                 sdk.presentationGate.acknowledged(content.contentId)
             } else {
-                Logger.e("ContentEvent", "Visible impression delivery failed after retries")
+                Logger.e("ContentEvent", "Visible impression delivery failed after retries: ${describe(failure)}",
+                    cause = failure)
             }
         }
     }
@@ -105,6 +108,13 @@ internal class ContentEventService private constructor() {
         trackEngagement(onClose, content)
     }
 
+    /** Status or exception type only: exception text can carry URLs and response details. */
+    private fun describe(error: Throwable?): String = when (error) {
+        null -> "unknown"
+        is EngagementHttpException -> "HTTP ${error.status}"
+        else -> error.javaClass.simpleName
+    }
+
     private fun trackEngagement(
         contentAction: ContentActionModel,
         content: CampaignContent,
@@ -117,7 +127,7 @@ internal class ContentEventService private constructor() {
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    Logger.e("ContentEvent", "Engagement delivery failed: ${error.message}", error)
+                    Logger.e("ContentEvent", "Engagement delivery failed: ${describe(error)}", cause = error)
                 }
             }
         }

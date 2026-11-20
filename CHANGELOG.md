@@ -8,6 +8,8 @@
 
 - Send each SDK diagnostic report type to sdk-sentry at most once per launch instead of once per minute: the type ignores ids, numbers and the stack trace and keeps only the HTTP status class (`HTTP 5xx`); a report refused by sdk-sentry with a 4xx other than 408/429 is not resent, and the limit of ten reports per minute still applies.
 
+- Do not send diagnostic reports for network failures (no connection, timeout, DNS, refused or reset connection), HTTP 499 or a campaign miss (HTTP 404 on `/choose`); a TLS failure sends one warning per launch, and one failure sends one report, preferring a server error over a later network error of the same call.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.

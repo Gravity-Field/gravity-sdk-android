@@ -195,6 +195,8 @@ class EventQueueDiagnosticsTest {
             endpoint = { server.url.replace("http://", "http://proxy-user:URL-SECRET@") },
             errorEndpoint = { "${server.url}/error" },
         )
+        // Queue reports go through Logger, like every other report.
+        init { Logger.reportTarget = { repo } }
 
         fun entry(createdAt: Long = 1000, attempts: Int = 0) = QueuedEvent(
             body = """{"user":{"uid":"canonical-uid"},"data":[{"name":"fixture-event"}]}""",
@@ -223,6 +225,7 @@ class EventQueueDiagnosticsTest {
                 if (value is Lazy<*> && value.isInitialized()) (value.value as? HttpClient)?.close()
             }
             server.stop()
+            Logger.reportTarget = { GravityRepository.instance }
         }
     }
 }

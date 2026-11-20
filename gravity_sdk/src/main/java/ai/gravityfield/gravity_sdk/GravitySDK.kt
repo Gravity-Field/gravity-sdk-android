@@ -176,6 +176,11 @@ class GravitySDK private constructor(
 ) {
 
     companion object {
+        /** A WRIMP store failure: an IOException here is a disk failure, not a network one, so it is not the cause. */
+        internal fun reportVisibleImpressionStorageFailure(message: String, error: Exception) {
+            Logger.e(TAG, "$message: ${error.javaClass.simpleName}", error, cause = null)
+        }
+
         @Volatile private var _instance: GravitySDK? = null
         private val initializedInstances = MutableStateFlow<GravitySDK?>(null)
         private val uninitializedInstance by lazy {
@@ -390,7 +395,7 @@ class GravitySDK private constructor(
     }
     private fun startDeliveryRuntime() {
         try { connectivity.registerNetworkCallback(NetworkRequest.Builder().build(), networkCallback) }
-        catch (e: RuntimeException) { Logger.e(TAG, "Connectivity observer unavailable: ${e.message}") }
+        catch (e: RuntimeException) { Logger.e(TAG, "Connectivity observer unavailable: ${e.javaClass.simpleName}", cause = e) }
         resumeVisibleImpressions()
         deliveryScope.launch {
             while (true) {
@@ -399,7 +404,8 @@ class GravitySDK private constructor(
                 else withTimeoutOrNull(30_000) { deliveryWake.receive() }
                 try { visibleImpressionDelivery.resume() }
                 catch (e: CancellationException) { throw e }
-                catch (e: Exception) { Logger.e(TAG, "Visible impression queue: ${e.message}", e) }
+                // Delivery failures are handled inside; what escapes is the local store.
+                catch (e: Exception) { reportVisibleImpressionStorageFailure("Visible impression queue", e) }
             }
         }
     }
@@ -438,7 +444,7 @@ class GravitySDK private constructor(
         presentationGate.visibleDurable(content.contentId, queued.id)
         persistenceScope.launch {
             try { visibleImpressionDelivery.persistStaged() }
-            catch (e: Exception) { Logger.e(TAG, "Cannot persist visible impression: ${e.message}", e) }
+            catch (e: Exception) { reportVisibleImpressionStorageFailure("Cannot persist visible impression", e) }
             // A still-open window can belong to a replaced SDK; wake the current store owner.
             val owner = _instance?.takeIf { it.queueFileName == queueFileName } ?: this@GravitySDK
             owner.resumeVisibleImpressions()
@@ -529,7 +535,7 @@ class GravitySDK private constructor(
             { uid ->
                 userIdListenerScope.launch {
                     try { callback(uid) }
-                    catch (e: Exception) { Logger.e(TAG, "User ID listener failed: ${e.message}", e) }
+                    catch (e: Exception) { Logger.e(TAG, "User ID listener failed: ${e.javaClass.simpleName}", e) }
                 }
                 Unit
             }
@@ -624,7 +630,7 @@ class GravitySDK private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Logger.e(TAG, "trackView error: ${e.message}")
+                Logger.e(TAG, "trackView error: ${e.javaClass.simpleName}", cause = e)
             }
         }
     }
@@ -647,7 +653,7 @@ class GravitySDK private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Logger.e(TAG, "triggerEvent error: ${e.message}")
+                Logger.e(TAG, "triggerEvent error: ${e.javaClass.simpleName}", cause = e)
             }
         }
     }
@@ -732,7 +738,7 @@ class GravitySDK private constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Logger.e(TAG, "Headless tracking failed: ${e.message}", e)
+                Logger.e(TAG, "Headless tracking failed: ${e.javaClass.simpleName}", e)
                 null
             }
         }

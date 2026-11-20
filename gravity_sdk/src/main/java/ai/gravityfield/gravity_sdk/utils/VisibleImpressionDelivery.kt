@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.utils
 
+import ai.gravityfield.gravity_sdk.network.ReportPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -16,7 +17,10 @@ internal class VisibleImpressionDelivery(
     private val discard: (QueuedVisibleImpression, () -> Boolean) -> Unit = { _, remove -> remove() },
 ) {
     private val mutex = Mutex()
-    private val flights = mutableMapOf<String, CompletableDeferred<Boolean>>()
+    private val flights = mutableMapOf<String, CompletableDeferred<Outcome>>()
+
+    /** A delivery result; [failure] is the failure worth reporting ([ReportPolicy.moreReportable]). */
+    private class Outcome(val success: Boolean, val failure: Throwable?)
     private val delivered = mutableMapOf<String, Long>()
 
     private fun finish(entry: QueuedVisibleImpression, acknowledged: Boolean) {
@@ -98,23 +102,33 @@ internal class VisibleImpressionDelivery(
         }
     }
 
-    suspend fun deliver(urls: List<String>): Boolean {
+    /**
+     * Delivers every URL; false if any failed. [onFailure] gets the failure to report: of all
+     * attempts, the first one worth a report, so "503, then network errors" names the 503.
+     */
+    suspend fun deliver(urls: List<String>, onFailure: (Throwable?) -> Unit = {}): Boolean {
         if (urls.isEmpty()) return false
         var success = true
+        var failure: Throwable? = null
         for (url in urls.distinct()) {
-            val result = deliver(url)
-            success = success && result
+            val result = deliverOutcome(url)
+            success = success && result.success
+            result.failure?.let { failure = ReportPolicy.moreReportable(failure, it) }
         }
+        if (!success) onFailure(failure)
         return success
     }
 
-    private suspend fun deliver(url: String, key: String = url, permanentFailure: () -> Unit = {}): Boolean {
+    private suspend fun deliver(url: String, key: String, permanentFailure: () -> Unit): Boolean =
+        deliverOutcome(url, key, permanentFailure).success
+
+    private suspend fun deliverOutcome(url: String, key: String = url, permanentFailure: () -> Unit = {}): Outcome {
         var owner = false
         val result = mutex.withLock {
             val time = System.nanoTime() / 1_000_000
             delivered.entries.removeAll { time - it.value >= 900_000 }
-            if (delivered.containsKey(key)) return true
-            flights[key] ?: CompletableDeferred<Boolean>().also {
+            if (delivered.containsKey(key)) return Outcome(true, null)
+            flights[key] ?: CompletableDeferred<Outcome>().also {
                 owner = true
                 flights[key] = it
             }
@@ -122,6 +136,7 @@ internal class VisibleImpressionDelivery(
         if (!owner) return result.await()
 
         var success = false
+        var failure: Throwable? = null
         try {
             for (attempt in 0..2) {
                 try {
@@ -131,6 +146,7 @@ internal class VisibleImpressionDelivery(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    failure = ReportPolicy.moreReportable(failure, error)
                     if (!retryable(error)) {
                         permanentFailure()
                         break
@@ -139,7 +155,7 @@ internal class VisibleImpressionDelivery(
                     pause(if (attempt == 0) 250 else 1_000)
                 }
             }
-            return success
+            return Outcome(success, failure.takeUnless { success })
         } finally {
             // Completing waiters must happen even when the owner is cancelled.
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -151,7 +167,7 @@ internal class VisibleImpressionDelivery(
                             delivered.minByOrNull { it.value }?.key?.let { delivered.remove(it) }
                         }
                     }
-                    result.complete(success)
+                    result.complete(Outcome(success, failure.takeUnless { success }))
                 }
             }
         }
