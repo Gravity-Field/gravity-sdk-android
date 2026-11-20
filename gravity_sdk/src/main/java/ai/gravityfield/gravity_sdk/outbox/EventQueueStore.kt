@@ -17,6 +17,9 @@ import kotlinx.serialization.json.intOrNull
 
 internal const val QUEUED_EVENT_SCHEMA = 1
 
+/** A namespace's queue file (SHA-256 of API key + section) or its interrupted write. */
+private val NAMESPACE_FILE = Regex("[a-f0-9]{64}\\.json(\\.tmp)?")
+
 /**
  * A stored `/event` request. The destination is not stored: the queue namespace (API key +
  * section) fixes the environment, and the current `proxyUrl` is resolved at send time.
@@ -42,6 +45,9 @@ internal interface EventQueueStore {
 
     /** Removes everything stored, entries kept for a newer schema included (`clearQueue`). */
     fun clear() = write(emptyList())
+
+    /** Names of the files this store writes in its directory (`clearQueue` keeps them). */
+    fun files(): Set<String> = emptySet()
 
     /** What the last [read] could not use, or null when nothing; taking empties it. */
     fun takeReadIssues(): StoreReadIssues? = null
@@ -80,7 +86,7 @@ internal class FileEventQueueStore(
         runCatching {
             val currentTime = System.currentTimeMillis()
             file.parentFile?.listFiles()?.filter {
-                it != file && it.isFile && it.name.matches(Regex("[a-f0-9]{64}\\.json(\\.tmp)?")) &&
+                it != file && it.isFile && it.name.matches(NAMESPACE_FILE) &&
                     currentTime - it.lastModified() >= maxAgeMillis()
             }?.forEach { it.delete() }
         }
@@ -117,6 +123,26 @@ internal class FileEventQueueStore(
     override fun clear() {
         commit(json.encodeToString(emptyList<QueuedEvent>()))
         preserved = emptyList()
+    }
+
+    override fun files(): Set<String> = setOf(file.name, file.name + ".tmp")
+
+    /**
+     * Removes the queue files of every other namespace (API key + section) in this directory,
+     * newer-schema entries and interrupted writes included (`clearQueue`, row 13). This file, its
+     * own `.tmp` and the names in [keep] (queues open in this process, already cleared by
+     * [EventOutbox.clear] and possibly writing now) stay. Other files are not touched. Throws when
+     * the directory cannot be listed or a file could not be removed, so the caller is never told
+     * the data is gone while it is not.
+     */
+    fun deleteOtherNamespaces(keep: Set<String> = emptySet()) {
+        val directory = file.parentFile ?: return
+        if (!directory.exists()) return
+        val listed = directory.listFiles() ?: throw java.io.IOException("Cannot list the event queue directory")
+        val own = files() + keep
+        val failed = listed.filter { it.isFile && it.name !in own && it.name.matches(NAMESPACE_FILE) }
+            .filter { !it.delete() && it.exists() }
+        check(failed.isEmpty()) { "Cannot remove ${failed.size} event queue file(s)" }
     }
 
     override fun takeReadIssues(): StoreReadIssues? {

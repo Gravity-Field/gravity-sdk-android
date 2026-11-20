@@ -109,11 +109,16 @@ internal class EventQueuePause(
         return true
     }
 
-    /** The queue was cleared: the network pause, which is about this device, ends. A server pause stays. */
+    /**
+     * The queue was cleared: a network or configuration pause, which is about this device and
+     * its setup, ends and its ladder starts over. A server or `Retry-After` pause keeps its end
+     * and step: it is the server's request (row 13).
+     */
     fun liftClientPauses() {
         settle(clock())
         networkStep = 0
-        if (current == PauseKind.NETWORK) current = null
+        configurationStep = 0
+        if (current == PauseKind.NETWORK || current == PauseKind.CONFIGURATION) current = null
     }
 
     /** A deferred send was delivered: the network, server and configuration ladders start over. */

@@ -18,6 +18,8 @@
 
 - Honour `Retry-After` on HTTP 429 and 503 from `/event`: the queue waits exactly that long (1 s to 1 h) without counting an attempt, `flushQueue` does not cut the wait short, and each incident is one warning; HTTP 401, 403, 404, 407 and redirects pause the whole queue for 1 min, 2 min, 5 min, 15 min, 30 min, then 1 h without dropping or counting entries (an online event stays queued), with one error report per launch; this pause ends on `flushQueue`, a new `proxyUrl` or `initialize` with another key or section, not on `initialize` with the same key and section, and `initialize` keeps the `proxyUrl` set before it. `OfflineQueueSettings` is a plain class without `copy` and rejects non-positive limits with `IllegalArgumentException`.
 
+- `clearQueue` drops the queued events of every API key and section, not only the current one, while `getPendingDeliveries` still counts the current one; it ends a network or configuration pause but keeps a server or `Retry-After` pause, so events raised afterwards wait for it too, and it leaves a pending visible impression (WRIMP) and its 24-hour campaign protection in place.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.

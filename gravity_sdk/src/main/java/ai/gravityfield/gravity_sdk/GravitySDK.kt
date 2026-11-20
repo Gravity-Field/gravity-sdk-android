@@ -158,6 +158,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -301,10 +302,12 @@ class GravitySDK private constructor(
             onCorrupt = { Logger.e(TAG, "Discarding unreadable WRIMP queue: ${it.message}", it, sendToBack = false) },
         )
     }
+    // Resolve noBackupFilesDir off the main thread only: Android may create that directory.
+    private fun eventQueueFile() = File(applicationContext.noBackupFilesDir, "gravity-events/$queueFileName.json")
     internal val eventOutbox by lazy {
         EventOutbox.open(applicationContext.applicationInfo.dataDir + ":" + queueFileName) {
             EventOutbox(
-                FileEventQueueStore(fileProvider = { File(applicationContext.noBackupFilesDir, "gravity-events/$queueFileName.json") },
+                FileEventQueueStore(fileProvider = ::eventQueueFile,
                     maxAgeMillis = { configuredOfflineQueue.maxAgeMillis }),
                 settings = { configuredOfflineQueue },
                 send = { repository.sendQueuedEvent(it, apiKey) },
@@ -373,9 +376,34 @@ class GravitySDK private constructor(
      */
     suspend fun flushQueue() { requireInitialized(); eventOutbox.flush() }
 
-    /** Drops queued /event bodies for this configuration; resetUser keeps them. Already dispatched responses are ignored. */
-    suspend fun clearQueue() { requireInitialized(); eventOutbox.clear() }
+    /**
+     * Drops every event waiting in the offline queue, for good, whatever API key and section it
+     * was queued under; resetUser keeps them. A response to a request already on the wire is
+     * ignored and the event is not queued again.
+     *
+     * A pause after a server error (408, 429, 5xx) or one the server asked for with `Retry-After`
+     * is not ended: an event raised after the call waits for it too. A pause after a network or
+     * configuration error is. A modal WRIMP waiting for delivery stays, with its own retry: it
+     * keeps the campaign from being shown again until the server confirms the impression or
+     * 24 hours pass. Throws when storage refused to remove the events.
+     */
+    suspend fun clearQueue() {
+        requireInitialized()
+        var failure: Throwable? = null
+        try { EventOutbox.clearAll() } catch (error: Throwable) { failure = error }
+        // Even when a queue failed or the caller was cancelled: other namespaces' files still go.
+        try {
+            withContext(NonCancellable + Dispatchers.IO) {
+                FileEventQueueStore(::eventQueueFile).deleteOtherNamespaces(keep = EventOutbox.openFiles())
+            }
+        } catch (error: Exception) {
+            val first = failure
+            if (first == null) failure = error else first.addSuppressed(error)
+        }
+        failure?.let { throw it }
+    }
 
+    /** Events of the current API key and section waiting in the offline queue; a modal WRIMP is not counted. */
     suspend fun getPendingDeliveries(): Int { requireInitialized(); return eventOutbox.pendingCount() }
 
     private fun currentIdentity(): String? = identity(GravityRepository.instance.userForRequest(user))

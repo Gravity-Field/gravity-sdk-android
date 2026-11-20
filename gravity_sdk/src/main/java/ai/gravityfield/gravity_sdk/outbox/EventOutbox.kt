@@ -76,6 +76,26 @@ internal class EventOutbox(
         private val CONFIGURATION_REPORTED = AtomicBoolean()
         private val outboxes = mutableMapOf<String, EventOutbox>()
         @Synchronized fun open(key: String, create: () -> EventOutbox): EventOutbox = outboxes.getOrPut(key, create)
+
+        /**
+         * [clear]s every queue opened in this process, whatever its API key and section (row 13).
+         * Files of namespaces not opened here are removed by [FileEventQueueStore.deleteOtherNamespaces].
+         * Each queue is tried; the first failure is thrown once all have been tried.
+         */
+        suspend fun clearAll() {
+            val open = synchronized(this) { outboxes.values.toList() }
+            var failure: Exception? = null
+            for (outbox in open) {
+                try { outbox.clear() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { if (failure == null) failure = error }
+            }
+            failure?.let { throw it }
+        }
+
+        /** The file names the queues open in this process write ([EventQueueStore.files]); reads them on this thread. */
+        fun openFiles(): Set<String> =
+            synchronized(this) { outboxes.values.toList() }.flatMapTo(mutableSetOf()) { it.store.files() }
     }
 
     private val pause = EventQueuePause(retryClock, jitter)
@@ -271,11 +291,21 @@ internal class EventOutbox(
         } finally { reportDrops() }
     }
 
-    /** Invalidates snapshots before the disk write, so failure cannot restart an old send in-process. */
+    /**
+     * Drops every entry of this queue, entries of a newer schema included (row 13). Invalidates
+     * snapshots before the disk write, so a failure cannot restart an old send in-process; an
+     * answer to a send already on the wire is ignored. Ends a network or configuration pause and
+     * restarts their ladders; a server or `Retry-After` pause is the server's request, not data:
+     * it stays with its end and step, and an event raised after the clear waits for it too.
+     * Prune drops found before the clear are reported now, so no later summary seems to follow it.
+     */
     suspend fun clear() = withContext(dispatcher) {
+        try { clearLocked() } finally { reportDrops() }
+    }
+
+    private suspend fun clearLocked() {
         state.withLock {
             generation++
-            // A server pause is the server's request, not data: it stays (row 13).
             pause.liftClientPauses()
             entries = emptyList()
             staged = emptyList()
