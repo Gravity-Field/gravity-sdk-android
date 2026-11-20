@@ -95,7 +95,8 @@ internal class EventOutbox(
 
         /**
          * 2026-01-01T00:00:00Z. A wall clock before it is taken as not set yet (a device that has
-         * not synced its time): creation times are not clamped to it, so entries keep theirs.
+         * not synced its time): creation times are not clamped to it, so entries keep theirs. A
+         * creation time before it is restamped with the first clock reading past it.
          */
         internal const val MIN_PLAUSIBLE_WALL_CLOCK = 1_767_225_600_000L
 
@@ -154,8 +155,8 @@ internal class EventOutbox(
     // What the unsaved state does to the disk: a removal only (DELETE) or anything else (WRITE).
     // Reported as the failed step; null once the state is saved.
     private var unsavedOperation: StorageOperation? = null
-    // The storage failure already reported since the last successful write.
-    private var reportedStorageFailure: StorageOperation? = null
+    // The storage failures (step and exception class) already reported since the last successful write.
+    private val reportedStorageFailures = mutableSetOf<Pair<StorageOperation, Class<*>>>()
     @Volatile private var generation = 0L
     val epoch: Long get() = generation
     private var storageFailures = 0
@@ -215,10 +216,24 @@ internal class EventOutbox(
         return true
     }
 
-    /** The queue loop; none outside the main process ([ownsQueue]). */
-    fun start(scope: CoroutineScope): Job {
+    // The running queue loop: one per queue in the process, whichever SDK instance started it.
+    private var loop: Job? = null
+
+    /**
+     * Starts the queue loop in [scope], or returns the one already running: a repeated initialize
+     * with the same key and section keeps the loop and the send it has on the wire. None outside
+     * the main process ([ownsQueue]).
+     */
+    @Synchronized fun start(scope: CoroutineScope): Job {
         if (!ownsQueue) return Job().apply { complete() }
-        return run(scope)
+        loop?.takeIf { it.isActive }?.let { return it }
+        return run(scope).also { loop = it }
+    }
+
+    /** Stops the queue loop (another key or section took over, or the SDK was disposed). */
+    @Synchronized fun stop() {
+        loop?.cancel()
+        loop = null
     }
 
     private fun run(scope: CoroutineScope): Job = scope.launch(dispatcher) {
@@ -426,10 +441,11 @@ internal class EventOutbox(
     /**
      * force is a host's explicit flush: it ends a network, server or configuration pause (their
      * ladders keep their step), never the enabled setting. A `Retry-After` pause stays: nothing is
-     * sent and the call returns.
+     * sent and the call returns. With the queue off nothing is sent and no pause ends.
      */
     suspend fun flush(force: Boolean = true) = withContext(dispatcher) {
-        if (!ownsQueue) return@withContext
+        // Nothing is sent with the queue off, so no pause is lifted either.
+        if (!queueEnabled()) return@withContext
         drain.withLock {
             if (!force || state.withLock { pause.liftForFlush() }) drainLocked(force)
         }
@@ -720,8 +736,9 @@ internal class EventOutbox(
      * The first call reads the store: damaged entries are reported once, as one [QueueReport.Unreadable]
      * with their count, and the rewrite drops them from disk, so the next launch does not report them
      * again. Entries of a newer schema alone are not a loss and are not reported (row 22). An entry
-     * created in the future is treated as created now, on disk too, so it expires [OfflineQueueSettings.maxAgeMillis]
-     * after it was first seen (row 23).
+     * created in the future, or before [MIN_PLAUSIBLE_WALL_CLOCK] once the clock is past it, is treated as
+     * created now, on disk too, so it expires [OfflineQueueSettings.maxAgeMillis] after it was first seen
+     * with a set clock (row 23).
      */
     private fun persistSafely(): Boolean = try {
         if (!loaded) {
@@ -739,9 +756,11 @@ internal class EventOutbox(
         }
         val configuration = settings()
         val currentTime = now()
-        // A clock not set yet is no time to stamp: entries keep theirs until it is synced.
-        if (currentTime >= MIN_PLAUSIBLE_WALL_CLOCK && entries.any { it.createdAtMillis > currentTime }) {
-            entries = entries.map { if (it.createdAtMillis > currentTime) it.copy(createdAtMillis = currentTime) else it }
+        // A clock not set yet is no time to stamp: entries keep theirs until it is synced. Then
+        // a creation time from the future, or one taken before the clock was set (1970 plus
+        // uptime), becomes now, so the sync neither holds an entry nor expires it at once.
+        if (currentTime >= MIN_PLAUSIBLE_WALL_CLOCK && entries.any { it.needsRestamp(currentTime) }) {
+            entries = entries.map { if (it.needsRestamp(currentTime)) it.copy(createdAtMillis = currentTime) else it }
             markDirty(StorageOperation.WRITE)
         }
         val valid = entries.filter {
@@ -760,6 +779,9 @@ internal class EventOutbox(
         false
     }
 
+    private fun QueuedEvent.needsRestamp(currentTime: Long): Boolean =
+        createdAtMillis > currentTime || createdAtMillis in 0 until MIN_PLAUSIBLE_WALL_CLOCK
+
     /** Records an unsaved change; a WRITE is never lowered back to a DELETE before it is saved. */
     private fun markDirty(operation: StorageOperation) {
         dirty = true
@@ -769,23 +791,23 @@ internal class EventOutbox(
     private fun saved() {
         dirty = false
         unsavedOperation = null
-        reportedStorageFailure = null
+        reportedStorageFailures.clear()
         storageFailures = 0
         storageRetryAt = 0
     }
 
     /**
-     * Reports a storage failure once per failed step until a write succeeds: a write that fails,
-     * then succeeds, then fails again reaches [onReport] twice; the error reporter's type-per-launch
-     * limit still sends one report to sdk-sentry (row 20).
+     * Reports a storage failure once per failed step and exception class until a write succeeds:
+     * an IOException, then a SecurityException of the same step reach [onReport] twice; so does a
+     * write that fails, then succeeds, then fails again. The error reporter's type-per-launch
+     * limit still sends one report per type to sdk-sentry (row 20).
      */
     private fun storageFailed(error: Exception) {
         storageFailures = (storageFailures + 1).coerceAtMost(30)
         storageRetryAt = retryClock() + backoff(storageFailures)
         // A read failure leaves nothing unsaved: reported as WRITE, the queue cannot be used.
         val operation = unsavedOperation ?: StorageOperation.WRITE
-        if (operation == reportedStorageFailure) return
-        reportedStorageFailure = operation
+        if (!reportedStorageFailures.add(operation to error.javaClass)) return
         // A disk failure, even an IOException: reported, never taken for a network failure.
         report(QueueReport.StorageFailure(operation, failureDescription(null, error)))
     }

@@ -56,6 +56,7 @@ import ai.gravityfield.gravity_sdk.outbox.EventDeliveryResponse
 import ai.gravityfield.gravity_sdk.outbox.QueueReport
 import ai.gravityfield.gravity_sdk.outbox.StorageOperation
 import io.ktor.http.content.TextContent
+import io.ktor.util.AttributeKey
 import java.util.Date
 
 private const val BASE_URL = "https://evs-01.gravityfield.ai/v2"
@@ -63,6 +64,13 @@ internal const val CHOOSE = "/choose"
 private const val VISIT = "/visit"
 private const val EVENT = "/event"
 private const val EVENT_QUEUE = "EventQueue"
+
+/**
+ * Marks a request whose 2xx does not wake the offline queue: the queue's own deferred `/event`
+ * and WRIMP/engagement requests. Otherwise each delivery from the queue would start another pass
+ * (one send per pass in the background, unpaced). Online `/visit`, `/choose` and `/event` wake it.
+ */
+internal val NoQueueWake = AttributeKey<Unit>("NoQueueWake")
 
 internal class GravityRepository(
     private val sessions: SessionManager = sessionManager,
@@ -113,7 +121,8 @@ internal class GravityRepository(
                     install(createAuthInterceptor())
                     install(createClientPlugin("EventQueueWake") {
                         onResponse { response ->
-                            if (response.status.value in 200..299)
+                            if (response.status.value in 200..299 &&
+                                !response.call.request.attributes.contains(NoQueueWake))
                                 GravitySDK.initializedInstanceOrNull?.wakeEventQueue()
                         }
                     })
@@ -546,7 +555,7 @@ internal class GravityRepository(
     ): EventDeliveryResponse? {
         if (entry.hasUserIdentity() || entry.finalAnonymous ||
             !sessions.matchesEventIdentity(entry.identityLifetime, entry.identityProcess, entry.identityVersion)) {
-            return resolve(entry.body)?.let { sendQueuedEvent(it, apiKey) }
+            return resolve(entry.body)?.let { sendQueuedEvent(it, apiKey, wakesQueue = false) }
                 ?.also { if (it.status in 200..299) readEventAnswer(it.body) }
         }
         val request = sessions.snapshot()
@@ -557,7 +566,7 @@ internal class GravityRepository(
             val original = json.parseToJsonElement(entry.body) as JsonObject
             val proposed = JsonObject(original + ("user" to json.encodeToJsonElement(user))).toString()
             val resolved = resolve(proposed) ?: return@execute null
-            val response = sendQueuedEvent(resolved, apiKey)
+            val response = sendQueuedEvent(resolved, apiKey, wakesQueue = false)
             delivered = response
             val answer = if (response.status in 200..299) readEventAnswer(response.body) else null
             val serverUser = if (!resolved.finalAnonymous && sessions.isEventIdentityCurrent(request)) answer?.user else null
@@ -584,13 +593,17 @@ internal class GravityRepository(
 
     private data class DeferredEventDelivery(val response: EventDeliveryResponse, val user: User?)
 
-    /** The route is the current `proxyUrl`, read per send; the stored body goes out unchanged. */
-    internal suspend fun sendQueuedEvent(entry: QueuedEvent, apiKey: String): EventDeliveryResponse {
+    /**
+     * The route is the current `proxyUrl`, read per send; the stored body goes out unchanged. An
+     * online send ([wakesQueue]) wakes the queue on a 2xx; a deferred one from the queue does not.
+     */
+    internal suspend fun sendQueuedEvent(entry: QueuedEvent, apiKey: String, wakesQueue: Boolean = true): EventDeliveryResponse {
         val url = "${endpoint()}$EVENT"
         val uri = java.net.URI(url)
         require(uri.scheme?.lowercase() in listOf("http", "https") && uri.host != null) { "Invalid event endpoint" }
         val response = client.post(url) {
             expectSuccess = false
+            if (!wakesQueue) attributes.put(NoQueueWake, Unit)
             header("Authorization", "Bearer $apiKey")
             setBody(TextContent(entry.body, ContentType.Application.Json))
         }

@@ -156,4 +156,54 @@ class EventQueueStoreTest {
             QueueReport.StorageFailure(StorageOperation.WRITE, "IOException"),
         ), reports.filterIsInstance<QueueReport.StorageFailure>())
     }
+
+    @Test fun creationTimeTakenBeforeTheClockWasSetIsRestampedOnceItIs() = runBlocking {
+        // Raised on a device that had not synced its time: 1970 plus uptime.
+        val store = MemoryEventQueueStore(listOf(queued("a", createdAt = 42_000L)))
+        var now = 50_000L
+        val q = EventOutbox(store, { OfflineQueueSettings() }, { throw IOException() }, now = { now })
+        assertEquals(1, q.pendingCount())
+        assertEquals("No time to stamp before the clock is set", 42_000L, store.entries.single().createdAtMillis)
+        assertEquals(0, store.writes)
+        val synced = EventOutbox.MIN_PLAUSIBLE_WALL_CLOCK + 300L * 86_400_000L
+        now = synced
+        assertEquals("Not expired by the jump of the clock", 1, q.pendingCount())
+        assertEquals("Stamped with the first plausible time, on disk too", synced, store.entries.single().createdAtMillis)
+        now = synced + 604_800_000L - 1
+        assertEquals(1, q.pendingCount())
+        now = synced + 604_800_000L
+        assertEquals("Expires seven days after the restamp", 0, q.pendingCount())
+    }
+
+    @Test fun storageFailureIsReportedOncePerOperationAndExceptionClass() = runBlocking {
+        val error = arrayOf<Exception?>(null)
+        val store = object : EventQueueStore {
+            var entries = listOf(queued("a"))
+            override fun read(): List<QueuedEvent> = entries
+            override fun write(entries: List<QueuedEvent>) { error[0]?.let { throw it }; this.entries = entries }
+        }
+        val reports = mutableListOf<QueueReport>()
+        val q = EventOutbox(store, { OfflineQueueSettings() }, { ok() },
+            now = { 1_000L }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
+        q.pendingCount()
+        error[0] = IOException("disk")
+        q.flush() // delivered; the removal fails
+        q.pendingCount()
+        error[0] = SecurityException("denied")
+        q.pendingCount()
+        q.pendingCount()
+        error[0] = IOException("disk")
+        q.pendingCount()
+        assertEquals(listOf(
+            QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"),
+            QueueReport.StorageFailure(StorageOperation.DELETE, "SecurityException"),
+        ), reports.filterIsInstance<QueueReport.StorageFailure>())
+        error[0] = null
+        q.pendingCount() // saved: a later failure is reported again
+        q.submit("{}", 1_000L)
+        error[0] = IOException("disk")
+        q.submit("{}", 1_000L)
+        assertEquals(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException"),
+            reports.filterIsInstance<QueueReport.StorageFailure>().last())
+    }
 }

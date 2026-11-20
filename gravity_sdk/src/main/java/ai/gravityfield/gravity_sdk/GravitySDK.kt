@@ -204,6 +204,9 @@ class GravitySDK private constructor(
         /** Tests: the name of this process, instead of the one Android gives ([EventQueueProcess]). */
         @Volatile internal var processNameForTests: String? = null
         private val userIdListenerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+        // Queue loops belong to the process, one per queue ([EventOutbox.start]), not to an SDK
+        // instance: a repeated initialize with the same key keeps the loop and its send.
+        private val eventQueueScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
         /** UID methods are available before [initialize]; storage calls await its Context. */
         val instance: GravitySDK
@@ -267,6 +270,8 @@ class GravitySDK private constructor(
             )
             // The route survives initialize, as on Flutter: a re-initialize never bypasses the proxy.
             sdk.proxyUrl = previous?.proxyUrl
+            // Another key or section has its own queue: the old one stops until it comes back.
+            if (previous != null && previous.queueFileName != sdk.queueFileName) previous.stopEventQueueLoop()
             _instance = sdk
             sdk.startDeliveryRuntime()
             sdk.startEventQueueRuntime()
@@ -336,7 +341,6 @@ class GravitySDK private constructor(
             )
         }
     }
-    private val eventQueueScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val startedEventQueueActivities = java.util.Collections.newSetFromMap(
         java.util.IdentityHashMap<Activity, Boolean>(),
     )
@@ -394,10 +398,13 @@ class GravitySDK private constructor(
         eventOutbox.setForeground(initiallyForeground())
         eventOutbox.start(eventQueueScope)
     }
+    /** Stops this instance's foreground tracking; the queue loop is the process's and goes on. */
     private fun stopEventQueueRuntime() {
         (applicationContext as? Application)?.unregisterActivityLifecycleCallbacks(foregroundCallbacks)
         synchronized(startedEventQueueActivities) { startedEventQueueActivities.clear() }
-        eventQueueScope.cancel()
+    }
+    private fun stopEventQueueLoop() {
+        if (ownsEventQueue) eventOutbox.stop()
     }
     internal fun wakeEventQueue() { eventOutbox.onRequestSucceeded() }
 
@@ -930,6 +937,8 @@ class GravitySDK private constructor(
         }
         presentationGate.reset()
         stopEventQueueRuntime()
+        // A disposed instance that is still the current one ends its queue's loop.
+        if (_instance === this) stopEventQueueLoop()
         ioScope.cancel()
         mainScope.cancel()
         presentationLockListener = null

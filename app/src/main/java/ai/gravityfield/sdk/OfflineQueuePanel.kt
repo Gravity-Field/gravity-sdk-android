@@ -36,16 +36,16 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun OfflineQueuePanel() {
-    val sdk = GravitySDK.instance
+    // GravitySDK.instance is read when used: a later initialize replaces the instance.
     val scope = rememberCoroutineScope()
     var pending by remember { mutableIntStateOf(0) }
-    var enabled by remember { mutableStateOf(sdk.offlineQueueSettings.enabled) }
+    var enabled by remember { mutableStateOf(GravitySDK.instance.offlineQueueSettings.enabled) }
     var status by remember { mutableStateOf("") }
     // Results of an older operation must not overwrite the status of a newer one.
     var operation by remember { mutableIntStateOf(0) }
 
     suspend fun refresh() {
-        try { pending = sdk.getPendingDeliveries() }
+        try { pending = GravitySDK.instance.getPendingDeliveries() }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { status = "getPendingDeliveries() failed: ${failure.message}" }
     }
@@ -72,7 +72,7 @@ fun OfflineQueuePanel() {
 
     // Polls only while the screen is started: a stopped Activity reads nothing.
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(sdk, lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 refresh()
@@ -88,6 +88,7 @@ fun OfflineQueuePanel() {
             Switch(
                 checked = enabled,
                 onCheckedChange = { value ->
+                    val sdk = GravitySDK.instance
                     val current = sdk.offlineQueueSettings
                     // No copy(): fields are passed one by one so the limits stay as they are.
                     sdk.offlineQueueSettings = OfflineQueueSettings(
@@ -101,8 +102,8 @@ fun OfflineQueuePanel() {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { run("Refresh") { } }) { Text("Refresh") }
-            Button(onClick = { run("flushQueue()") { sdk.flushQueue() } }) { Text("Flush") }
-            OutlinedButton(onClick = { run("clearQueue()") { sdk.clearQueue() } }) { Text("Clear") }
+            Button(onClick = { run("flushQueue()") { GravitySDK.instance.flushQueue() } }) { Text("Flush") }
+            OutlinedButton(onClick = { run("clearQueue()") { GravitySDK.instance.clearQueue() } }) { Text("Clear") }
         }
         if (status.isNotEmpty()) {
             Text(status, style = MaterialTheme.typography.bodySmall)

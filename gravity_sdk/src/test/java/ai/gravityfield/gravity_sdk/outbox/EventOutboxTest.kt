@@ -456,6 +456,17 @@ class EventOutboxTest {
         assertEquals(0, queue.pendingCount())
     }
 
+    @Test fun flushOfADisabledQueueKeepsItsPause() = runBlocking {
+        var configuration = OfflineQueueSettings()
+        val queue = EventOutbox(MemoryEventQueueStore(), { configuration }, { throw IOException("offline") },
+            now = { 1000L }, retryClock = { 0L }, jitter = { 0.5 })
+        queue.submit(body, 1000L)
+        assertEquals(PauseKind.NETWORK, queue.pauseKind())
+        configuration = OfflineQueueSettings(enabled = false)
+        queue.flush()
+        assertEquals("A flush that sends nothing lifts nothing", PauseKind.NETWORK, queue.pauseKind())
+    }
+
     @Test fun disabledQueueRetainsOldWorkAndNewCallsSendWithoutStorage() = runBlocking {
         val store = Store()
         var configuration = OfflineQueueSettings()
