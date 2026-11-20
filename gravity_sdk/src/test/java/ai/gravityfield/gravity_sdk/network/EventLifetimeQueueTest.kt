@@ -55,7 +55,8 @@ class EventLifetimeQueueTest {
             val body = (request.body as TextContent).text
             assertEquals(body, disk.read().single().body)
             bodies += body
-            respond(if (online) """{"user":{"uid":"poison","ses":"obsolete"},"campaigns":[{}]}""" else "{}",
+            // A readable answer (row 8: an unreadable one applies no user) whose campaign must never show.
+            respond(if (online) """{"user":{"uid":"poison","ses":"obsolete"},"campaigns":[{"campaignId":"poison"}]}""" else "{}",
                 if (online) HttpStatusCode.OK else HttpStatusCode.ServiceUnavailable)
         })
         fun queue(): EventOutbox {

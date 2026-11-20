@@ -147,6 +147,9 @@ internal class GravityRepository(
         classDiscriminatorMode = ClassDiscriminatorMode.NONE
     }
 
+    // One [QueueReport.UnreadableResponse] per launch: the SDK's repository lives as long as the process.
+    private val unreadableResponseReported = java.util.concurrent.atomic.AtomicBoolean()
+
     private val usesSdkEventQueue = suppliedClient == null && sessions === sessionManager
     private val client = suppliedClient ?: createHttpClient(json, auth = true)
     private val errorReportingClient by lazy { suppliedErrorClient ?: createHttpClient(json, auth = false) }
@@ -215,7 +218,7 @@ internal class GravityRepository(
                     setBody(jsonBody)
                 }.body<String>()
 
-                parseCampaignIdsResponse(data)
+                readEventAnswer(data)
             }
         } catch (e: CancellationException) {
             throw e
@@ -465,7 +468,9 @@ internal class GravityRepository(
                 val body = JsonObject(originalBody + ("user" to json.encodeToJsonElement(requestUser))).toString()
                 val raw = reservation?.let { delivery.queue.sendReserved(it, body) }
                     ?: if (reservation == null) delivery.queue.submit(body, raisedAt.time, delivery.epoch, owner) else null
-                raw?.let { parseCampaignIdsResponse(it) }
+                // Delivered: an empty or unreadable answer names no user, so no identity is taken
+                // from it and the session it was setting up is released (null ends execute).
+                raw?.let { readEventAnswer(it) }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
@@ -536,6 +541,7 @@ internal class GravityRepository(
         if (entry.hasUserIdentity() || entry.finalAnonymous ||
             !sessions.matchesEventIdentity(entry.identityLifetime, entry.identityProcess, entry.identityVersion)) {
             return resolve(entry.body)?.let { sendQueuedEvent(it, apiKey) }
+                ?.also { if (it.status in 200..299) readEventAnswer(it.body) }
         }
         val request = sessions.snapshot()
         var delivered: EventDeliveryResponse? = null
@@ -547,14 +553,27 @@ internal class GravityRepository(
             val resolved = resolve(proposed) ?: return@execute null
             val response = sendQueuedEvent(resolved, apiKey)
             delivered = response
-            val serverUser = if (response.status in 200..299 && !resolved.finalAnonymous &&
-                sessions.isEventIdentityCurrent(request)) runCatching {
-                @Suppress("UNCHECKED_CAST")
-                (JSONObject(response.body).toMap()["user"] as? Map<String, Any?>)?.let(User::fromJson)
-            }.getOrNull() else null
+            val answer = if (response.status in 200..299) readEventAnswer(response.body) else null
+            val serverUser = if (!resolved.finalAnonymous && sessions.isEventIdentityCurrent(request)) answer?.user else null
             DeferredEventDelivery(response, serverUser)
         }
         return delivered
+    }
+
+    /**
+     * The answer to a delivered `/event` (any 2xx, whatever its Content-Type), or null when its
+     * body is empty or cannot be read (not JSON, not an object, fields of the wrong type). An
+     * unreadable body is still a delivery: it sends one [QueueReport.UnreadableResponse] per launch
+     * and nothing else. Neither the body nor anything read from it goes into the report.
+     */
+    private fun readEventAnswer(body: String): CampaignIdsResponse? {
+        if (body.isBlank()) return null
+        return try {
+            parseCampaignIdsResponse(body)
+        } catch (_: Exception) {
+            if (unreadableResponseReported.compareAndSet(false, true)) reportEventQueue(QueueReport.UnreadableResponse)
+            null
+        }
     }
 
     private data class DeferredEventDelivery(val response: EventDeliveryResponse, val user: User?)
