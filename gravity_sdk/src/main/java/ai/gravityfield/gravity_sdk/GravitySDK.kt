@@ -402,9 +402,20 @@ class GravitySDK private constructor(
     internal fun wakeEventQueue() { eventOutbox.onRequestSucceeded() }
 
     /**
-     * Process-wide; a change wakes the queue and ends only a network pause. Only the app's main
-     * process keeps the queue: in another process (`android:process`) each event gets one online
-     * attempt and is never written to disk, as with `enabled = false`.
+     * Settings of the offline `/event` queue. Process-wide, including before and across
+     * [initialize]; a change wakes the queue and ends only a network pause.
+     *
+     * Delivery is at least once: when the answer to a sent event is lost (a timeout or a dropped
+     * connection after the server got the request) or the queue file cannot be updated after a
+     * delivery, the event may be sent again, so the server can see a duplicate.
+     *
+     * The queue works only while the app process runs: there is no background job, and an event
+     * left in the queue goes out on a later launch. While no Activity is started the queue's
+     * timers stop and a delivery pass ends after one send; it goes on when the app comes back.
+     *
+     * Only the app's main process keeps the queue: in another process (`android:process`, such
+     * as `:push`) each event gets one online attempt and is never written to disk, as with
+     * `enabled = false`.
      */
     var offlineQueueSettings: OfflineQueueSettings
         get() = configuredOfflineQueue
@@ -418,10 +429,12 @@ class GravitySDK private constructor(
      * Ends a network, server or configuration pause (their backoff keeps its step), but not a
      * `Retry-After` pause: then nothing is sent and the call returns.
      *
-     * Sends go out at most 5 per second, and the call returns once the queue is empty or a send
+     * Sends go out at most 5 per second, and the call waits until the queue is empty or a send
      * fails: a full queue of 500 events takes about 100 s. In the background (no Activity
      * started) it sends one event and returns; the rest goes out when the app comes back.
-     * Outside the app's main process there is no queue and the call does nothing.
+     * With `enabled = false` in [offlineQueueSettings], or outside the app's main process, the
+     * call returns at once. Cancelling the calling coroutine while an event is on the wire leaves
+     * its answer unknown: the event stays queued and the queue waits as after a network failure.
      */
     suspend fun flushQueue() { requireInitialized(); eventOutbox.flush() }
 
@@ -456,8 +469,9 @@ class GravitySDK private constructor(
     }
 
     /**
-     * Events of the current API key and section waiting in the offline queue; a modal WRIMP is not
-     * counted. Always 0 outside the app's main process, which alone keeps the queue.
+     * Events of the current API key and section waiting in the offline queue; events queued under
+     * another key or section and a modal WRIMP are not counted. Always 0 outside the app's main
+     * process, which alone keeps the queue.
      */
     suspend fun getPendingDeliveries(): Int { requireInitialized(); return eventOutbox.pendingCount() }
 
@@ -589,6 +603,11 @@ class GravitySDK private constructor(
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val mainScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    /**
+     * [proxyUrl] is the route of every request, queued `/event` requests included, and stays
+     * across later [initialize] calls; null drops it. Requests sent between the first [initialize]
+     * and this call go to the Gravity API directly.
+     */
     fun setOptions(
         options: Options?,
         contentSettings: ContentSettings?,

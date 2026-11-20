@@ -173,6 +173,8 @@ class MainActivity : ComponentActivity() {
                                 Text(text = "Trigger event with customProps")
                             }
 
+                            OfflineQueuePanel()
+
                             ShowContentButton(
                                 onClick = {
                                     lifecycleScope.launch {

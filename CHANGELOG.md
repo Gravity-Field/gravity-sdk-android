@@ -2,33 +2,35 @@
 
 ## Unreleased
 
-- Persist `/event` delivery with a default limit of 500 records and a seven-day lifetime, retrying network failures and HTTP 408/429/5xx while retaining original event payloads and identity ownership; resume on SDK startup, connectivity recovery (including Android 5.0–6.0) and foreground return without presenting campaigns from replayed responses.
+- Keep `/event` requests that could not be delivered in an offline queue on disk and send them again: up to 500 events per API key and section, each kept for seven days with its original body and the user who raised it, sent to the `proxyUrl` current at send time. The queue resumes on SDK startup, connectivity recovery (including Android 5.0–6.0), a successful Gravity API request and foreground return, and campaigns from replayed responses are not presented. Delivery is at least once: when the answer to a sent event is lost, the event may reach the server twice.
 
-- Add `offlineQueueSettings`, `flushQueue`, `clearQueue` and `getPendingDeliveries`; keep queued events across user changes, open and reuse the session when an anonymous event is retried for the same user, and keep events raised before a user switch from updating the new user.
+- Add `offlineQueueSettings` (`OfflineQueueSettings` with `enabled`, `maxEntries` and `maxAgeMillis`; a non-positive limit throws `IllegalArgumentException`), `flushQueue`, `clearQueue` and `getPendingDeliveries`. `flushQueue` sends the queue now and returns when it is empty or a send fails; `clearQueue` drops the queued events of every API key and section; `getPendingDeliveries` counts the events of the current API key and section. A pending visible impression (WRIMP) is neither counted nor cleared and keeps its 24-hour campaign protection.
 
-- Send each SDK diagnostic report type to sdk-sentry at most once per launch instead of once per minute: the type ignores ids, numbers and the stack trace and keeps only the HTTP status class (`HTTP 5xx`); a report refused by sdk-sentry with a 4xx other than 408/429 is not resent, and the limit of ten reports per minute still applies.
+- Keep queued events across user changes: an event raised before a user switch never updates the new user, an anonymous event retried for the same user opens one session and reuses it, and an event raised on a cold start carries the session of the stored user when that session is already open, so a replay after the app was closed before the online attempt does not open another session. A session of another user is never taken.
+
+- Retry queued events by the kind of failure. A network failure or HTTP 499 waits 5 s, 15 s, 45 s, 2 min, 5 min, then 15 min without counting an attempt and ends on connectivity recovery, a successful Gravity API request or foreground return. HTTP 408, 429 and 5xx, an unexpected HTTP status (below 200 or above 599) and a local failure such as an invalid `proxyUrl` wait 5 s up to 30 min, are not cut short by those signals, and drop an event only after 10 attempts and 24 hours since its first such failure. An online `/event` that fails this way is not retried at once: it stays queued as its first attempt.
+
+- Honour `Retry-After` on HTTP 429 and 503 from `/event`: the queue waits that long (1 s to 1 h) without counting an attempt. HTTP 401, 403, 404, 407 and redirects pause the whole queue for 1 min, 2 min, 5 min, 15 min, 30 min, then 1 h without dropping or counting events, and an online event stays queued; this pause ends on `flushQueue`, a new `proxyUrl` or `initialize` with another API key or section, not on `initialize` with the same ones. Any other HTTP 4xx except 408, 429 and 499 drops the event without a retry.
+
+- `flushQueue` ends a network, server or configuration pause, keeping the step of its backoff, but not a `Retry-After` pause: then it sends nothing and returns. `clearQueue` ends a network or configuration pause but keeps a server or `Retry-After` pause, so events raised after it wait for that pause too.
+
+- `initialize` keeps the `proxyUrl` set with `setOptions` for all requests; `setOptions(..., null)` drops it.
+
+- Do not write `/event` bodies over 64 KB (65 536 bytes in UTF-8) to the queue: such an event is sent online once, without retries. When the queue file cannot be written, the event is sent online once and, if that fails with a network, server, `Retry-After`, configuration or local error, written once more.
+
+- Keep the readable queue entries when others are damaged: a damaged entry or file is skipped, entries written by a newer SDK stay on disk until `clearQueue` removes them, and an entry created in the future counts as created now. A failed removal after a successful delivery may resend the event after a restart.
+
+- Treat any HTTP 2xx answer to `/event` as a delivery, whatever its body and `Content-Type`: a body that is not readable JSON applies no user, returns no campaigns and is not sent again; an empty answer such as HTTP 204 is a delivery too.
+
+- Send queued `/event` requests at most 5 per second, so `flushQueue` over a full queue of 500 events takes about 100 s. The queue works only while the app process runs, and while no Activity is started its timers stop: a delivery pass stops after the event being sent, `flushQueue` in the background sends one event, and a pause keeps its end through device sleep and goes on when the app returns.
+
+- Keep the `/event` queue in the app's main process only: in another process (`android:process`, such as `:push`) each event is sent online once without being written to disk, as with `enabled = false`; there `getPendingDeliveries` returns 0, `flushQueue` and `clearQueue` do nothing, and the main process's queue files are never read, changed or removed.
+
+- Send each SDK diagnostic report type to sdk-sentry at most once per launch instead of once per minute: the type ignores ids, numbers and the stack trace and keeps only the HTTP status class (`HTTP 5xx`); a report refused by sdk-sentry with a 4xx other than 408 and 429 is not resent, and the limit of ten reports per minute still applies.
 
 - Do not send diagnostic reports for network failures (no connection, timeout, DNS, refused or reset connection), HTTP 499 or a campaign miss (HTTP 404 on `/choose`); a TLS failure sends one warning per launch, and one failure sends one report, preferring a server error over a later network error of the same call.
 
-- Stop sending a diagnostic report for each failed or queued `/event` delivery: dropped queue entries (expired, over the limit, out of retries or rejected with an HTTP 4xx other than 401, 403, 404, 407, 408 and 429) are reported as one summary per delivery pass with the count, and a queue storage failure or a local send failure (an exception or an HTTP status outside 2xx–5xx) is one report per type per launch, also when the queue is disabled.
-
-- Keep the readable `/event` queue entries when others are damaged: a damaged entry or file is skipped and reported once per launch with the number of lost entries, entries written by a newer SDK stay on disk without a report until `clearQueue` removes them, an entry created in the future counts as created now, and a failed removal after a successful delivery is one warning per launch and may resend the event after a restart.
-
-- Separate network and server pauses of the `/event` queue: a network failure (or HTTP 499) waits 5 s, 15 s, 45 s, 2 min, 5 min, then 15 min without counting an attempt, and ends when a Gravity API request succeeds or the app returns to the foreground; HTTP 408, 429 and 5xx or a local exception wait 5 s up to 30 min, are not cut short by those signals, and drop an entry only after 10 attempts and 24 hours since its first server failure (an invalid `proxyUrl` keeps the queue); an online `/event` with a server error is sent once, queued as its first attempt without an immediate retry, and reported as one warning per incident.
-
-- Honour `Retry-After` on HTTP 429 and 503 from `/event`: the queue waits exactly that long (1 s to 1 h) without counting an attempt, `flushQueue` does not cut the wait short, and each incident is one warning; HTTP 401, 403, 404, 407 and redirects pause the whole queue for 1 min, 2 min, 5 min, 15 min, 30 min, then 1 h without dropping or counting entries (an online event stays queued), with one error report per launch; this pause ends on `flushQueue`, a new `proxyUrl` or `initialize` with another key or section, not on `initialize` with the same key and section, and `initialize` keeps the `proxyUrl` set before it. `OfflineQueueSettings` is a plain class without `copy` and rejects non-positive limits with `IllegalArgumentException`.
-
-- `clearQueue` drops the queued events of every API key and section, not only the current one, while `getPendingDeliveries` still counts the current one; it ends a network or configuration pause but keeps a server or `Retry-After` pause, so events raised afterwards wait for it too, and it leaves a pending visible impression (WRIMP) and its 24-hour campaign protection in place.
-
-- Do not write `/event` bodies over 64 KB (65 536 bytes in UTF-8) to the queue: such an event is sent online once, without retries, with one warning per launch. When the queue file cannot be written, the event is sent online once and, if that fails with a network, server, `Retry-After`, configuration or local error, written once more; a failed write is one error per launch.
-
-- Treat any HTTP 2xx answer to `/event` as a delivery, whatever its body and `Content-Type`: a body that is not readable JSON is one warning per launch (without the body), applies no user from it, returns no campaigns and is not sent again; an empty answer such as HTTP 204 is a delivery without a warning.
-
-- Keep the session of the stored user in an `/event` raised on a cold start: when a session of the same uid is already open by the time the event is written to the queue, the queued event carries its `ses`, so a replay after a failed online attempt does not open another session; a session of another uid is never taken, and the session id is still not stored on disk.
-
-- Send queued `/event` requests at most 5 per second, so `flushQueue` over a full queue of 500 events takes about 100 s, and stop the queue's timers while no Activity is started: a delivery pass stops after the event being sent, `flushQueue` in the background sends one event, and a pause keeps its end through device sleep and goes on when the app returns.
-
-- Keep the `/event` queue in the app's main process only: in another process (`android:process`, such as `:push`) each event is sent online once without being written to disk, as with `enabled = false`, and is reported by the same rules on failure; there `getPendingDeliveries` returns 0, `flushQueue` and `clearQueue` do nothing, and the main process's queue files are never read, changed or removed.
+- Report `/event` delivery by incident instead of each failed or queued event, also when the queue is disabled or not used: an HTTP 408, 429 or 5xx answer to an online `/event`, or any `Retry-After` pause, is one warning per incident, and retries of queued events are not reported until the event is dropped; a configuration pause one error per launch, a dropped event (expired, over the limit, out of retries or rejected with HTTP 4xx) goes into one summary with the count, and a local failure, a queue storage failure, damaged entries, a failed removal after a delivery, a body over 64 KB and an unreadable 2xx answer are one report per launch each, without the event body.
 
 ## 1.3.1
 
