@@ -205,7 +205,7 @@ class EventRetryRuleTest {
             retryClock = { tick }, jitter = { 0.5 })
         q.flush(force = false)
         assertEquals(1, sends)
-        q.onForeground(); q.onRequestSucceeded()
+        q.setForeground(false); q.setForeground(true); q.onRequestSucceeded()
         tick = 4_999; q.flush(force = false)
         assertEquals("Neither signal ends a server pause (row 3)", 1, sends)
         answer = ok()
@@ -214,7 +214,7 @@ class EventRetryRuleTest {
         assertTrue(store.entries.isEmpty())
 
         // Each of them does end a network pause.
-        for (signal in listOf<(EventOutbox) -> Unit>({ it.onForeground() }, { it.onRequestSucceeded() })) {
+        for (signal in listOf<(EventOutbox) -> Unit>({ it.setForeground(false); it.setForeground(true) }, { it.onRequestSucceeded() })) {
             var calls = 0
             val net = MemoryEventQueueStore(listOf(queued("n")))
             val r = EventOutbox(net, { OfflineQueueSettings() }, { calls++; if (calls == 1) throw IOException() else ok() },

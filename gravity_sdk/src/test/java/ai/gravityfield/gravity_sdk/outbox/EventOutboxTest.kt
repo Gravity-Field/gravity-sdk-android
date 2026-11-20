@@ -149,7 +149,7 @@ class EventOutboxTest {
             healthy = true
             queue.onRequestSucceeded()
             queue.flush(force = false)
-            queue.onForeground()
+            queue.setForeground(false); queue.setForeground(true)
             queue.flush(force = false)
             assertEquals(if (serverFailure) 1 else 2, sends)
             if (serverFailure) {

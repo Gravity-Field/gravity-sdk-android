@@ -73,6 +73,7 @@ import ai.gravityfield.gravity_sdk.utils.VisibleImpressionOwner
 import ai.gravityfield.gravity_sdk.utils.VisibleImpressionStore
 import ai.gravityfield.gravity_sdk.utils.finishVisibleImpression
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.os.Bundle
 import android.content.ClipData
@@ -85,6 +86,7 @@ import android.net.Network
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -196,6 +198,8 @@ class GravitySDK private constructor(
         private var fetchContentOnTrack = true
         private var contentTimeoutMillis = 10_000L
         @Volatile private var configuredOfflineQueue = OfflineQueueSettings()
+        /** Tests: the foreground state [initialize] gives the queue, instead of the process importance. */
+        @Volatile internal var initialForegroundForTests: Boolean? = null
         private val userIdListenerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
         /** UID methods are available before [initialize]; storage calls await its Context. */
@@ -316,6 +320,9 @@ class GravitySDK private constructor(
                 },
                 replay = { entry, resolve -> repository.sendDeferredEvent(entry, apiKey, resolve) },
                 onReport = { repository.reportEventQueue(it) },
+                // Runs in deep sleep too: a pause begun before the screen went off goes on from
+                // where it was (row 18), not from where nanoTime stopped.
+                retryClock = { SystemClock.elapsedRealtime() },
             )
         }
     }
@@ -323,35 +330,56 @@ class GravitySDK private constructor(
     private val startedEventQueueActivities = java.util.Collections.newSetFromMap(
         java.util.IdentityHashMap<Activity, Boolean>(),
     )
-    private var eventQueueHasObservedActivity = false
+    // The queue is in the foreground while an Activity is started (row 18). A move between two
+    // Activities keeps one started, so it neither ends a pause nor wakes the queue.
+    //
+    // An Activity started before this SDK instance registered (the app was visible at initialize)
+    // sent no start here. It joins the set on its next pause or resume, which only a started
+    // Activity gets: one opened over it pauses it, and when a translucent one closes over it, it
+    // resumes before that one stops, so the stop does not leave the set empty.
     private val foregroundCallbacks = object : Application.ActivityLifecycleCallbacks {
-        override fun onActivityResumed(activity: Activity) {}
+        override fun onActivityResumed(activity: Activity) = started(activity)
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-        override fun onActivityStarted(activity: Activity) {
-            val foreground = synchronized(startedEventQueueActivities) {
-                val wasEmpty = startedEventQueueActivities.isEmpty()
-                val added = startedEventQueueActivities.add(activity)
-                // Worker startup already drains the initial foreground. Navigation between
-                // started Activities (and repeated resumes) must preserve the retry pause.
-                val returned = added && wasEmpty && eventQueueHasObservedActivity
-                eventQueueHasObservedActivity = true
-                returned
-            }
-            if (foreground) eventOutbox.onForeground()
-        }
-        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStarted(activity: Activity) = started(activity)
+        override fun onActivityPaused(activity: Activity) = started(activity)
         override fun onActivityStopped(activity: Activity) {
-            synchronized(startedEventQueueActivities) {
-                // SDK initialization can occur after an Activity's start callback.
-                eventQueueHasObservedActivity = true
+            val last = synchronized(startedEventQueueActivities) {
                 startedEventQueueActivities.remove(activity)
+                // An Activity this instance never saw started may stop too: the set is empty all
+                // the same. A rotation starts the new Activity at once.
+                startedEventQueueActivities.isEmpty() && !activity.isChangingConfigurations
             }
+            if (last) eventOutbox.setForeground(false)
         }
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
         override fun onActivityDestroyed(activity: Activity) {}
+
+        private fun started(activity: Activity) {
+            val first = synchronized(startedEventQueueActivities) {
+                val wasEmpty = startedEventQueueActivities.isEmpty()
+                startedEventQueueActivities.add(activity) && wasEmpty
+            }
+            if (first) eventOutbox.setForeground(true)
+        }
+    }
+
+    /**
+     * Whether the app is visible now: an Activity started before [initialize] sent no callback here.
+     * A process started for an FCM message or running a foreground service also counts as visible
+     * (its importance is at most [ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE]), so
+     * the queue runs its timers until the first Activity stops.
+     */
+    private fun initiallyForeground(): Boolean {
+        initialForegroundForTests?.let { return it }
+        return try {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        } catch (_: Exception) { true }
     }
     private fun startEventQueueRuntime() {
         (applicationContext as? Application)?.registerActivityLifecycleCallbacks(foregroundCallbacks)
+        eventOutbox.setForeground(initiallyForeground())
         eventOutbox.start(eventQueueScope)
     }
     private fun stopEventQueueRuntime() {
@@ -373,6 +401,10 @@ class GravitySDK private constructor(
      * Retries queued /event requests for this configuration; delayed responses never present content.
      * Ends a network, server or configuration pause (their backoff keeps its step), but not a
      * `Retry-After` pause: then nothing is sent and the call returns.
+     *
+     * Sends go out at most 5 per second, and the call returns once the queue is empty or a send
+     * fails: a full queue of 500 events takes about 100 s. In the background (no Activity
+     * started) it sends one event and returns; the rest goes out when the app comes back.
      */
     suspend fun flushQueue() { requireInitialized(); eventOutbox.flush() }
 

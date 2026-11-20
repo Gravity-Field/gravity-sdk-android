@@ -2,14 +2,18 @@ package ai.gravityfield.gravity_sdk.outbox
 
 import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,6 +51,16 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
  * server failure, or any `Retry-After`, opens an incident with one [QueueReport.ServerIncident];
  * the incident ends with the next delivery from the queue. A configuration pause is reported
  * once per launch ([configurationReported] is the process's flag).
+ *
+ * Pace (row 19): the sends of one pass start at least [paceMillis] apart on [retryClock], so a
+ * backlog goes out at most 5 per second; an online send is not paced. The wait is [sleep], not a
+ * pause: [clear] and the move to the background end it early.
+ *
+ * Background (row 18, [setForeground]): the queue arms no timer and waits for wake-ups only; a
+ * pass stops after the send under way, and a pass begun in the background (a flush, a wake-up)
+ * makes one send. A pause keeps its end on [retryClock], which the SDK takes from
+ * `SystemClock.elapsedRealtime()` (it runs in deep sleep too), so on the return the queue waits
+ * for what is left of it.
  */
 internal class EventOutbox(
     private val store: EventQueueStore,
@@ -57,9 +71,12 @@ internal class EventOutbox(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val withIdentity: suspend (QueuedEvent, (Boolean, Boolean) -> ResolvedEvent?) -> ResolvedEvent? = { _, action -> action(true, false) },
     private val replay: suspend (QueuedEvent, suspend (String) -> QueuedEvent?) -> EventDeliveryResponse? = { entry, _ -> send(entry) },
-    retryClock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val retryClock: () -> Long = { System.nanoTime() / 1_000_000 },
     jitter: () -> Double = { kotlin.random.Random.nextDouble() },
     private val configurationReported: AtomicBoolean = CONFIGURATION_REPORTED,
+    private val paceMillis: Long = 200L,
+    /** The pacing wait (row 19); tests make it elapse at once without touching pauses. */
+    private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
     companion object {
         /** Attempts an entry must have had before the retry budget can drop it. */
@@ -114,6 +131,13 @@ internal class EventOutbox(
     private val state = Mutex()
     private val drain = Mutex()
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
+    // Signalled when the app goes to the background: the idle loop drops its timer.
+    private val backgrounded = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var foreground = true
+    // The running pacing wait of a pass; [clear] and [setForeground] (false) complete it early.
+    @Volatile private var paceWait: CompletableDeferred<Unit>? = null
+    /** Tests: called with the idle loop's timeout each time it waits (null: wake-ups only). */
+    @Volatile internal var idleWaitForTests: ((Long?) -> Unit)? = null
     private var entries = emptyList<QueuedEvent>()
     private var staged = emptyList<QueuedEvent>()
     private val fresh = mutableSetOf<String>()
@@ -127,6 +151,7 @@ internal class EventOutbox(
     @Volatile private var generation = 0L
     val epoch: Long get() = generation
     private var storageFailures = 0
+    // On [retryClock]: a wall clock that jumps would hold or free the retry for the wrong time.
     private var storageRetryAt = 0L
     // Prune drops (expired, overflow) not reported yet; guarded by [state], sent by [reportDrops].
     // Send drops belong to the pass or online send that made them (a local DropSummary).
@@ -141,8 +166,25 @@ internal class EventOutbox(
     /** A Gravity API request succeeded: the network is back. A server pause stays (row 3). */
     fun onRequestSucceeded() { pause.networkRecovered(); wake() }
 
-    /** The app came back to the foreground: ends a network pause only (row 3). */
-    fun onForeground() { pause.networkRecovered(); wake() }
+    /**
+     * The app went to the background (false) or came back (true); only a change does something.
+     * In the background no queue timer runs, and a pass stops after the send under way (row 18);
+     * a running pause keeps its end. The return ends a network pause only (row 3) and wakes the
+     * queue, which then waits for what is left of any other pause.
+     */
+    @Synchronized fun setForeground(foreground: Boolean) {
+        if (this.foreground == foreground) return
+        this.foreground = foreground
+        if (foreground) {
+            pause.networkRecovered()
+            wake()
+        } else {
+            endPaceWait()
+            backgrounded.trySend(Unit)
+        }
+    }
+
+    internal val isForeground: Boolean get() = foreground
 
     /** Settings changed (enabled, limits): the queue looks again; only a network pause ends. */
     fun onSettingsChanged() { pause.networkRecovered(); wake() }
@@ -168,15 +210,40 @@ internal class EventOutbox(
     fun start(scope: CoroutineScope): Job = scope.launch(dispatcher) {
         while (isActive) {
             flush(force = false)
-            val wait = state.withLock {
+            idle()
+        }
+    }
+
+    private enum class Woken { WAKE, BACKGROUND, TIMER }
+
+    /**
+     * Waits until the queue should look again: a wake-up, or in the foreground the timer of what
+     * holds it back. In the background no timer is armed (row 18); a timer that fires as the app
+     * leaves, and the move itself, start no pass.
+     */
+    private suspend fun idle() {
+        while (true) {
+            val wait = if (!foreground) null else state.withLock {
                 if (!settings().enabled) null
-                else if (storageFailures > 0 && storageRetryAt > now()) storageRetryAt - now()
+                else if (storageFailures > 0 && storageRetryAt > retryClock()) storageRetryAt - retryClock()
                 else if (!loaded || dirty || staged.isNotEmpty()) 1000L
                 else if (entries.any { it.id !in fresh }) pause.remainingMillis().coerceAtLeast(1L)
                 else null
             }
-            if (wait == null) wakeups.receive() else withTimeoutOrNull(wait) { wakeups.receive() }
+            idleWaitForTests?.invoke(wait)
+            val woken = if (wait == null) wakeupOrBackground()
+            else withTimeoutOrNull(wait) { wakeupOrBackground() } ?: Woken.TIMER
+            when (woken) {
+                Woken.WAKE -> return
+                Woken.TIMER -> if (foreground) return
+                Woken.BACKGROUND -> {}
+            }
         }
+    }
+
+    private suspend fun wakeupOrBackground(): Woken = select {
+        wakeups.onReceive { Woken.WAKE }
+        backgrounded.onReceive { Woken.BACKGROUND }
     }
 
     /**
@@ -375,6 +442,7 @@ internal class EventOutbox(
     private suspend fun clearLocked() {
         state.withLock {
             generation++
+            endPaceWait()
             pause.liftClientPauses()
             entries = emptyList()
             staged = emptyList()
@@ -425,16 +493,22 @@ internal class EventOutbox(
     private data class AttemptResult(val body: String? = null, val stop: Boolean = false)
 
     /**
-     * One pass. The prune's drops go out as soon as it is done (a long pass may take a while);
-     * the drops of its sends go out as one summary of this pass when it ends, however it ends.
+     * One pass. The prune's drops go out as soon as it is done (a paced pass over a long queue
+     * takes minutes); the drops of its sends go out as one summary of this pass when it ends,
+     * however it ends. Sends start [paceMillis] apart (row 19); in the background the pass stops
+     * after its first send (row 18).
      */
     private suspend fun drainLocked(force: Boolean) {
         val passDrops = DropSummary()
         try {
             var pruned = false
+            var sent = false
+            // When the previous send of this pass began, on [retryClock].
+            var lastSendAt: Long? = null
             while (settings().enabled) {
+                if (sent && !foreground) return
                 val lease = state.withLock {
-                    if (!force && storageFailures > 0 && storageRetryAt > now()) return@withLock null
+                    if (!force && storageFailures > 0 && storageRetryAt > retryClock()) return@withLock null
                     if (!persistSafely()) return@withLock null
                     if (pause.remainingMillis() > 0) return@withLock null
                     val head = entries.firstOrNull { it.id !in fresh }
@@ -443,10 +517,47 @@ internal class EventOutbox(
                 }
                 if (!pruned) { pruned = true; reportDrops() }
                 if (lease == null) return
+                val wait = paceDelay(lastSendAt)
+                if (wait > 0) {
+                    waitForPace(wait)
+                    // Whatever changed during the wait (a pause, a clear, an entry the online
+                    // path took) is looked at again from the top.
+                    if (generation != lease.second || !foreground) return
+                    // The interval is over, even by a clock that stood still or moved back.
+                    lastSendAt = null
+                    continue
+                }
+                sent = true
+                lastSendAt = retryClock()
                 if (attempt(lease.first, lease.second, passDrops, deferred = true).stop) return
             }
         } finally { reportDrops(passDrops) }
     }
+
+    /** What is left of [paceMillis] since [lastSendAt]; a clock that moved back waits the interval, no longer. */
+    private fun paceDelay(lastSendAt: Long?): Long {
+        if (lastSendAt == null) return 0
+        val elapsed = retryClock() - lastSendAt
+        if (elapsed < 0) return paceMillis
+        return (paceMillis - elapsed).coerceAtLeast(0)
+    }
+
+    /** [sleep]s for [millis], or less when [endPaceWait] comes first. */
+    private suspend fun waitForPace(millis: Long) {
+        val wait = CompletableDeferred<Unit>()
+        paceWait = wait
+        try {
+            // A move to the background just before [paceWait] was set did not see this wait.
+            if (!foreground) return
+            coroutineScope {
+                val sleeper = launch { sleep(millis); wait.complete(Unit) }
+                wait.await()
+                sleeper.cancel()
+            }
+        } finally { if (paceWait === wait) paceWait = null }
+    }
+
+    private fun endPaceWait() { paceWait?.complete(Unit) }
 
     /**
      * One send of [entry], deferred (from the queue) or online. Returns the 2xx body, and whether
@@ -648,7 +759,7 @@ internal class EventOutbox(
      */
     private fun storageFailed(error: Exception) {
         storageFailures = (storageFailures + 1).coerceAtMost(30)
-        storageRetryAt = now() + backoff(storageFailures)
+        storageRetryAt = retryClock() + backoff(storageFailures)
         // A read failure leaves nothing unsaved: reported as WRITE, the queue cannot be used.
         val operation = unsavedOperation ?: StorageOperation.WRITE
         if (operation == reportedStorageFailure) return

@@ -26,6 +26,8 @@
 
 - Keep the session of the stored user in an `/event` raised on a cold start: when a session of the same uid is already open by the time the event is written to the queue, the queued event carries its `ses`, so a replay after a failed online attempt does not open another session; a session of another uid is never taken, and the session id is still not stored on disk.
 
+- Send queued `/event` requests at most 5 per second, so `flushQueue` over a full queue of 500 events takes about 100 s, and stop the queue's timers while no Activity is started: a delivery pass stops after the event being sent, `flushQueue` in the background sends one event, and a pause keeps its end through device sleep and goes on when the app returns.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.

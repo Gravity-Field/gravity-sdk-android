@@ -42,7 +42,7 @@ class OfflineQueueForegroundTest {
             current.pause().stop()
             current = fixture.activity()
             fixture.queue.flush(force = false)
-            assertEquals("A genuine zero-to-one started transition ends a network pause", 2, fixture.hits.get())
+            assertEquals("A return from the background (no Activity started) ends a network pause", 2, fixture.hits.get())
             assertEquals(1, fixture.sdk.getPendingDeliveries())
             repeat(5) { current.pause().resume(); fixture.queue.flush(force = false) }
             assertEquals("Resuming the same started Activity does not signal foreground", 2, fixture.hits.get())
@@ -63,6 +63,7 @@ class OfflineQueueForegroundTest {
     }
 
     @Test fun firstActivityStartDoesNotRepeatTheStartupQueueWake() = runBlocking<Unit> {
+        // The app was visible at initialize: its first Activity start is no return from the background.
         val fixture = Fixture()
         try {
             fixture.raise()
@@ -108,6 +109,7 @@ class OfflineQueueForegroundTest {
         val sdk: GravitySDK
         init {
             Logger.errorReportingEnabled = false
+            GravitySDK.initialForegroundForTests = true
             server.start()
             GravitySDK.initialize(application, key, section, {})
             sdk = GravitySDK.instance
@@ -131,6 +133,7 @@ class OfflineQueueForegroundTest {
             } finally {
                 server.stop()
                 Logger.errorReportingEnabled = previousReporting
+                GravitySDK.initialForegroundForTests = null
             }
         }
     }
