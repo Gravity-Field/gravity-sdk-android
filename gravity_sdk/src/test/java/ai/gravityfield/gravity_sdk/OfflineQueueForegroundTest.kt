@@ -83,7 +83,7 @@ class OfflineQueueForegroundTest {
             EventOutbox(
                 FileEventQueueStore(File(application.noBackupFilesDir, "gravity-events/$hash.json")),
                 { OfflineQueueSettings() }, { repo.sendQueuedEvent(it, key) },
-                onError = { repo.reportEventQueueFailure(it) },
+                onReport = { repo.reportEventQueue(it) },
                 withIdentity = { entry, action ->
                     sessions.withEventIdentity(entry.identityLifetime, entry.identityProcess, entry.identityVersion, action)
                 },

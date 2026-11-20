@@ -67,11 +67,6 @@ class ReportPolicyTest {
         assertEquals(null, ReportPolicy.tlsCause(java.net.ConnectException()))
     }
 
-    @Test fun queueStatus499IsSkipped() {
-        assertEquals(ReportVerdict.SKIP, ReportPolicy.verdictFor(ai.gravityfield.gravity_sdk.outbox.EventHttpFailure(499)))
-        assertEquals(ReportVerdict.SEND, ReportPolicy.verdictFor(ai.gravityfield.gravity_sdk.outbox.EventHttpFailure(503)))
-    }
-
     @Test fun tlsIsCheckedBeforeNetwork() {
         val tls = java.io.IOException(javax.net.ssl.SSLHandshakeException("x"))
         assertTrue(ReportPolicy.isTls(tls))

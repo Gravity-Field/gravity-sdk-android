@@ -53,6 +53,8 @@ import ai.gravityfield.gravity_sdk.outbox.EventReservation
 import ai.gravityfield.gravity_sdk.outbox.EventSubmission
 import ai.gravityfield.gravity_sdk.outbox.QueuedEvent
 import ai.gravityfield.gravity_sdk.outbox.EventDeliveryResponse
+import ai.gravityfield.gravity_sdk.outbox.QueueReport
+import ai.gravityfield.gravity_sdk.outbox.StorageOperation
 import io.ktor.http.content.TextContent
 import java.util.Date
 
@@ -60,6 +62,7 @@ private const val BASE_URL = "https://evs-01.gravityfield.ai/v2"
 internal const val CHOOSE = "/choose"
 private const val VISIT = "/visit"
 private const val EVENT = "/event"
+private const val EVENT_QUEUE = "EventQueue"
 
 internal class GravityRepository(
     private val sessions: SessionManager = sessionManager,
@@ -471,20 +474,52 @@ internal class GravityRepository(
         } finally { reservation?.let { delivery.queue.release(it) } }
     }
 
-    internal fun reportEventQueueFailure(error: Exception): kotlinx.coroutines.Job? {
-        val message = when (error) {
-            is ai.gravityfield.gravity_sdk.outbox.EventHttpFailure -> "Event queue delivery failed: HTTP ${error.status}"
-            is ai.gravityfield.gravity_sdk.outbox.EventQueueDrop -> "Event queue dropped events: ${error.reason}"
-            is ai.gravityfield.gravity_sdk.outbox.CorruptEventQueue -> "Event queue unreadable data reset"
-            else -> "Event queue storage/delivery failed: ${error.javaClass.simpleName}"
+    /**
+     * Logs [report] locally and sends it to sdk-sentry under the report rules. The message is
+     * stable (`[EventQueue] ...`): counts and the Retry-After delay go to `extra`, and an HTTP
+     * status in the message counts as its class, so a report is one type per launch however
+     * many entries or which status it covers. Returns the background send, or null.
+     */
+    internal fun reportEventQueue(report: QueueReport): kotlinx.coroutines.Job? {
+        val warning = LogMessageLevel.WARNING
+        val error = LogMessageLevel.ERROR
+        val (prefix, text, level, extra) = when (report) {
+            is QueueReport.Dropped -> {
+                val reason = report.reason.wire + (report.status?.let { " $it" } ?: "")
+                val errors = report.errors.take(QueueReport.MAX_DESCRIPTIONS).map(QueueReport::boundedDescription)
+                QueueDiagnostic(EVENT_QUEUE, "Event queue dropped entries: $reason", warning, buildMap {
+                    put("count", report.count.toString())
+                    errors.firstOrNull()?.let { put("error", it) }
+                    if (errors.isNotEmpty()) put("errors", errors.joinToString("; "))
+                })
+            }
+            is QueueReport.ServerIncident -> QueueDiagnostic(EVENT_QUEUE,
+                "Event delivery failed" + (report.status?.let { ": HTTP $it" } ?: "") +
+                    (if (report.retryAfterMillis != null) " (Retry-After)" else ""),
+                warning, report.retryAfterMillis?.let { mapOf("retryAfterMs" to it.toString()) }.orEmpty())
+            is QueueReport.ConfigurationPause ->
+                QueueDiagnostic(EVENT_QUEUE, "Event queue paused: HTTP ${report.status}", error)
+            is QueueReport.LocalFailure -> QueueDiagnostic(EVENT_QUEUE,
+                "Event send failed locally: ${QueueReport.boundedDescription(report.type)}", error)
+            is QueueReport.StorageFailure -> QueueDiagnostic(EVENT_QUEUE,
+                "Event queue storage unavailable: ${report.operation.name.lowercase()} ${QueueReport.boundedDescription(report.type)}",
+                if (report.operation == StorageOperation.WRITE) error else warning)
+            is QueueReport.Unreadable -> QueueDiagnostic(EVENT_QUEUE, "Event queue entries unreadable", error,
+                mapOf("lost" to report.lost.toString(), "futureVersion" to report.futureVersion.toString()))
+            QueueReport.UnreadableResponse -> QueueDiagnostic(EVENT_QUEUE, "Event response unreadable", warning)
+            QueueReport.BodyTooLarge -> QueueDiagnostic(EVENT_QUEUE, "Event too large to persist", warning)
+            // The type every other TLS failure reports under: one warning per launch in total.
+            QueueReport.Tls -> QueueDiagnostic(ReportPolicy.TLS_PREFIX, ReportPolicy.TLS_MESSAGE, warning)
         }
-        val local = if (error is ai.gravityfield.gravity_sdk.outbox.EventQueueDrop)
-            "$message (count ${error.count})" else message
-        Logger.e(TAG, local, sendToBack = false)
-        // Stable text deduplicates retries/batches; counts stay useful in local logs. A network
-        // failure of a queued send is not reported (ReportPolicy).
-        return Logger.send("[$TAG] $message", "", cause = error)
+        val local = if (extra.isEmpty()) text else "$text $extra"
+        if (level == error) Logger.e(prefix, local, sendToBack = false) else Logger.w(prefix, local)
+        // No cause: the queue has already classified the failure, and a disk IOException is reported.
+        return Logger.send("[$prefix] $text", "", level, extra, cause = null)
     }
+
+    private data class QueueDiagnostic(
+        val prefix: String, val text: String, val level: LogMessageLevel, val extra: Map<String, String> = emptyMap(),
+    )
 
     internal fun prepareEventDelivery(): EventSubmission? {
         if (!usesSdkEventQueue) return null

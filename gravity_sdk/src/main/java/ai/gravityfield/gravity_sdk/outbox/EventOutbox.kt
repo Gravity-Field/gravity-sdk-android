@@ -17,16 +17,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ResolvedEvent(val entry: QueuedEvent, val allowsResponse: Boolean)
 internal data class EventDeliveryResponse(val status: Int, val body: String, val retryAfter: List<String> = emptyList())
-internal class EventQueueDrop(val reason: String, val count: Int) : Exception("Event queue dropped $count ($reason)")
-internal class EventHttpFailure(val status: Int) : Exception("HTTP $status")
-
-/** Deferred delivery preserves stored bodies; same-owner anonymous replay may establish a session, never campaigns. */
+/**
+ * Deferred delivery preserves stored bodies; same-owner anonymous replay may establish a session, never campaigns.
+ *
+ * [onReport] receives the queue's diagnostics ([QueueReport]); an exception it throws is ignored.
+ * A failed delivery is not reported on its own: drops go out as one summary per reason and status
+ * for each pass (and for each online send), and a network failure is never reported.
+ */
 internal class EventOutbox(
     private val store: EventQueueStore,
     private val settings: () -> OfflineQueueSettings,
     private val send: suspend (QueuedEvent) -> EventDeliveryResponse,
     private val now: () -> Long = System::currentTimeMillis,
-    private val onError: (Exception) -> Unit = {},
+    private val onReport: (QueueReport) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val withIdentity: suspend (QueuedEvent, (Boolean, Boolean) -> ResolvedEvent?) -> ResolvedEvent? = { _, action -> action(true, false) },
     private val replay: suspend (QueuedEvent, suspend (String) -> QueuedEvent?) -> EventDeliveryResponse? = { entry, _ -> send(entry) },
@@ -52,6 +55,9 @@ internal class EventOutbox(
     val epoch: Long get() = generation
     private var storageFailures = 0
     private var storageRetryAt = 0L
+    // Prune drops (expired, overflow) not reported yet; guarded by [state], sent by [reportDrops].
+    // Send drops belong to the pass or online send that made them (a local DropSummary).
+    private val pruneDrops = DropSummary()
 
     fun wake() { wakeups.trySend(Unit) }
     fun onRequestSucceeded() { retryPause.networkRecovered(); wake() }
@@ -80,23 +86,7 @@ internal class EventOutbox(
             identityLifetime = owner?.token, identityProcess = owner?.process, identityVersion = owner?.version ?: 0)
         try {
             return withContext(dispatcher) {
-                state.withLock {
-                    if (generation != expectedEpoch || !settings().enabled) return@withLock null
-                    fresh.add(entry.id)
-                    staged = staged + entry
-                    val durable = persistSafely()
-                    if (durable && entries.none { it.id == entry.id }) {
-                        fresh.remove(entry.id)
-                        return@withLock null
-                    }
-                    if (!durable) {
-                        // This entry never reached disk. Do not claim it as pending or replay it
-                        // after the caller's best-effort online attempt.
-                        entries = entries.filterNot { it.id == entry.id }
-                        staged = staged.filterNot { it.id == entry.id }
-                    }
-                    EventReservation(entry.id, generation, durable, entry.takeUnless { durable })
-                }
+                try { reserveLocked(entry, expectedEpoch) } finally { reportDrops() }
             }
         } catch (cancelled: CancellationException) {
             release(EventReservation(entry.id, expectedEpoch, false))
@@ -104,20 +94,44 @@ internal class EventOutbox(
         }
     }
 
+    private suspend fun reserveLocked(entry: QueuedEvent, expectedEpoch: Long): EventReservation? =
+        state.withLock {
+            if (generation != expectedEpoch || !settings().enabled) return@withLock null
+            fresh.add(entry.id)
+            staged = staged + entry
+            val durable = persistSafely()
+            if (durable && entries.none { it.id == entry.id }) {
+                fresh.remove(entry.id)
+                return@withLock null
+            }
+            if (!durable) {
+                // This entry never reached disk. Do not claim it as pending or replay it
+                // after the caller's best-effort online attempt.
+                entries = entries.filterNot { it.id == entry.id }
+                staged = staged.filterNot { it.id == entry.id }
+            }
+            EventReservation(entry.id, generation, durable, entry.takeUnless { durable })
+        }
+
     suspend fun release(reservation: EventReservation) = withContext(NonCancellable + dispatcher) {
         state.withLock { fresh.remove(reservation.id) }
         wake()
     }
 
     suspend fun sendReserved(reservation: EventReservation, body: String): String? = withContext(dispatcher) {
+        val sendDrops = DropSummary()
+        try { sendReservedNow(reservation, body, sendDrops) } finally { reportDrops(sendDrops) }
+    }
+
+    private suspend fun sendReservedNow(reservation: EventReservation, body: String, sendDrops: DropSummary): String? {
         reservation.unpersisted?.let { original ->
             val resolved = ResolvedEvent(original.resolveUser(body, allowAnonymous = true), true)
-            if (generation != reservation.epoch) return@withContext null
+            if (generation != reservation.epoch) return null
             val response = sendWithoutQueue(resolved.entry)
-            return@withContext response.takeIf { resolved.allowsResponse && generation == reservation.epoch }
+            return response.takeIf { resolved.allowsResponse && generation == reservation.epoch }
         }
-        val resolved = resolveBody(reservation.id, body, reservation.epoch, live = true) ?: return@withContext null
-        attempt(resolved.entry, reservation.epoch).body.takeIf { resolved.allowsResponse }
+        val resolved = resolveBody(reservation.id, body, reservation.epoch, live = true) ?: return null
+        return attempt(resolved.entry, reservation.epoch, sendDrops).body.takeIf { resolved.allowsResponse }
     }
 
     private suspend fun resolveBody(id: String, proposed: String, owner: Long, live: Boolean = false): ResolvedEvent? = state.withLock {
@@ -172,10 +186,12 @@ internal class EventOutbox(
     }
 
     suspend fun pendingCount(): Int = withContext(dispatcher) {
-        state.withLock {
-            persistSafely()
-            (entries + staged).size
-        }
+        try {
+            state.withLock {
+                persistSafely()
+                (entries + staged).size
+            }
+        } finally { reportDrops() }
     }
 
     /** Invalidates snapshots before the disk write, so failure cannot restart an old send in-process. */
@@ -200,37 +216,69 @@ internal class EventOutbox(
         }
     }
 
-    private suspend fun sendWithoutQueue(entry: QueuedEvent): String? = try {
-        val response = send(entry)
-        if (response.status in 200..299) response.body
-        else { report(EventHttpFailure(response.status)); null }
-    } catch (error: CancellationException) { throw error }
-    catch (error: Exception) { report(error); null }
+    /**
+     * One send outside the queue (queue disabled, entry not durable): no pause and no attempt
+     * count, but the failure is reported by the same rules as a queued one (row 14).
+     */
+    private suspend fun sendWithoutQueue(entry: QueuedEvent): String? {
+        val response = try {
+            send(entry)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            reportUnqueued(null, error)
+            return null
+        }
+        if (response.status in 200..299) return response.body
+        reportUnqueued(response, null)
+        return null
+    }
 
-    private data class AttemptResult(val body: String? = null, val stop: Boolean = false)
-
-    private suspend fun drainLocked(force: Boolean) {
-        while (settings().enabled) {
-            val lease = state.withLock {
-                if (!force && storageFailures > 0 && storageRetryAt > now()) return@withLock null
-                if (!persistSafely()) return@withLock null
-                if (retryPause.remainingMillis() > 0) return@withLock null
-                val head = entries.firstOrNull { it.id !in fresh }
-                    ?: return@withLock null
-                head to generation
-            } ?: return
-            if (attempt(lease.first, lease.second, deferred = true).stop) return
+    private fun reportUnqueued(response: EventDeliveryResponse?, error: Exception?) {
+        val failure = classifyEventDelivery(response, error, now()) ?: return
+        when (failure.kind) {
+            EventFailureKind.NETWORK -> if (failure.tls) report(QueueReport.Tls)
+            EventFailureKind.SERVER, EventFailureKind.RETRY_AFTER ->
+                report(QueueReport.ServerIncident(failure.status, failure.retryAfterMillis))
+            EventFailureKind.CONFIGURATION -> report(QueueReport.ConfigurationPause(failure.status ?: 0))
+            EventFailureKind.REJECTED -> report(QueueReport.Dropped(DropReason.REJECTED, 1, failure.status))
+            EventFailureKind.LOCAL -> report(QueueReport.LocalFailure(failureDescription(response, error)))
         }
     }
 
-    private suspend fun attempt(entry: QueuedEvent, owner: Long, deferred: Boolean = false): AttemptResult {
+    private data class AttemptResult(val body: String? = null, val stop: Boolean = false)
+
+    /**
+     * One pass. The prune's drops go out as soon as it is done (a long pass may take a while);
+     * the drops of its sends go out as one summary of this pass when it ends, however it ends.
+     */
+    private suspend fun drainLocked(force: Boolean) {
+        val passDrops = DropSummary()
+        try {
+            var pruned = false
+            while (settings().enabled) {
+                val lease = state.withLock {
+                    if (!force && storageFailures > 0 && storageRetryAt > now()) return@withLock null
+                    if (!persistSafely()) return@withLock null
+                    if (retryPause.remainingMillis() > 0) return@withLock null
+                    val head = entries.firstOrNull { it.id !in fresh }
+                        ?: return@withLock null
+                    head to generation
+                }
+                if (!pruned) { pruned = true; reportDrops() }
+                if (lease == null) return
+                if (attempt(lease.first, lease.second, passDrops, deferred = true).stop) return
+            }
+        } finally { reportDrops(passDrops) }
+    }
+
+    private suspend fun attempt(entry: QueuedEvent, owner: Long, drops: DropSummary, deferred: Boolean = false): AttemptResult {
         if (state.withLock { generation != owner || entries.none { it.id == entry.id } }) return AttemptResult(stop = true)
         var response: EventDeliveryResponse? = null
         var failure: Exception? = null
         try {
             response = if (deferred) replay(entry) { proposed -> resolveBody(entry.id, proposed, owner)?.entry } else send(entry)
         } catch (error: CancellationException) {
-            withContext(NonCancellable + dispatcher) { state.withLock { retry(entry, owner, pause = deferred) } }
+            withContext(NonCancellable + dispatcher) { state.withLock { retry(entry, owner, drops, pause = deferred) } }
             throw error
         } catch (error: Exception) {
             failure = error
@@ -238,16 +286,21 @@ internal class EventOutbox(
         val retryable = response?.let { it.status == 408 || it.status == 429 || it.status in 500..599 }
             ?: (failure !is IllegalArgumentException && failure !is java.net.URISyntaxException)
         val succeeded = response != null && response.status in 200..299
-        if (response != null && !succeeded) report(EventHttpFailure(response.status))
-        else if (failure != null) report(failure)
+        // Server failures are not reported one by one (row 3); a drop goes into the summary.
+        if (failure != null) classifyEventDelivery(null, failure, now())?.let {
+            if (it.tls) report(QueueReport.Tls)
+            else if (it.kind == EventFailureKind.LOCAL) report(QueueReport.LocalFailure(failureDescription(null, failure)))
+        }
         var exhausted = false
         val current = state.withLock {
             if (generation != owner || entries.none { it.id == entry.id }) return@withLock false
             if (!succeeded && retryable) {
                 if (!deferred) retryPause.deferOnlineFailure(server = response != null)
-                exhausted = retry(entry, owner, countServerFailure = deferred && response != null, pause = deferred)
+                exhausted = retry(entry, owner, drops, countServerFailure = deferred && response != null, pause = deferred,
+                    failure = failureDescription(response, failure))
             }
             else {
+                if (response != null && !succeeded) drops.add(DropReason.REJECTED, status = response.status)
                 if (succeeded && deferred) retryPause.reset()
                 entries = entries.filterNot { it.id == entry.id }
                 dirty = true
@@ -260,12 +313,14 @@ internal class EventOutbox(
     }
 
     /** The budget covers deferred HTTP server failures, never online or network failures. */
-    private fun retry(entry: QueuedEvent, owner: Long, countServerFailure: Boolean = false, pause: Boolean = false): Boolean {
+    private fun retry(
+        entry: QueuedEvent, owner: Long, drops: DropSummary, countServerFailure: Boolean = false, pause: Boolean = false, failure: String? = null,
+    ): Boolean {
         if (generation != owner) return false
         val current = entries.firstOrNull { it.id == entry.id } ?: return false
         val attempts = if (countServerFailure && current.attempts < Int.MAX_VALUE) current.attempts + 1 else current.attempts
         val exhausted = countServerFailure && attempts >= MAX_SERVER_ATTEMPTS
-        if (exhausted) report(EventQueueDrop("attempt-limit", 1))
+        if (exhausted) drops.add(DropReason.RETRY_BUDGET, error = failure)
         if (exhausted || countServerFailure) {
             entries = if (exhausted) entries.filterNot { it.id == entry.id }
             else entries.map { if (it.id == entry.id) current.copy(attempts = attempts) else it }
@@ -279,9 +334,9 @@ internal class EventOutbox(
     /** Leaves desired mutations in memory on write failure and never sends until they are durable. */
     private fun persistSafely(): Boolean = try {
         if (!loaded) {
-            entries = try { store.read() } catch (error: CorruptEventQueue) {
+            entries = try { store.read() } catch (_: CorruptEventQueue) {
                 // Decode corruption is terminal for these bytes; report once and start fresh.
-                report(error)
+                report(QueueReport.Unreadable(lost = 1, futureVersion = 0))
                 dirty = true
                 emptyList()
             }
@@ -297,9 +352,9 @@ internal class EventOutbox(
         val valid = entries.filter {
             it.createdAtMillis >= 0 && (currentTime < it.createdAtMillis || currentTime - it.createdAtMillis < configuration.maxAgeMillis)
         }.sortedBy { it.createdAtMillis }
-        if (valid.size < entries.size) report(EventQueueDrop("expired", entries.size - valid.size))
+        pruneDrops.add(DropReason.EXPIRED, entries.size - valid.size)
         val next = valid.takeLast(configuration.maxEntries)
-        if (next.size < valid.size) report(EventQueueDrop("overflow", valid.size - next.size))
+        pruneDrops.add(DropReason.OVERFLOW, valid.size - next.size)
         if (next != entries) { entries = next; dirty = true }
         if (dirty) { store.write(entries); dirty = false }
         storageFailures = 0
@@ -313,8 +368,16 @@ internal class EventOutbox(
     private fun storageFailed(error: Exception) {
         storageFailures = (storageFailures + 1).coerceAtMost(30)
         storageRetryAt = now() + backoff(storageFailures)
-        report(error)
+        // A disk failure, even an IOException: reported, never taken for a network failure.
+        report(QueueReport.StorageFailure(StorageOperation.WRITE, failureDescription(null, error)))
     }
-    private fun report(error: Exception) { try { onError(error) } catch (_: Exception) { } }
+
+    /** Sends the shared prune summaries, then [own] (one pass's or one online send's); safe after cancellation. */
+    private suspend fun reportDrops(own: DropSummary? = null) {
+        val summaries = withContext(NonCancellable) { state.withLock { pruneDrops.take() } } + own?.take().orEmpty()
+        summaries.forEach(::report)
+    }
+
+    private fun report(report: QueueReport) { try { onReport(report) } catch (_: Exception) { } }
     private fun backoff(attempts: Int): Long = minOf(60_000L, 1000L shl (attempts - 1).coerceIn(0, 6))
 }

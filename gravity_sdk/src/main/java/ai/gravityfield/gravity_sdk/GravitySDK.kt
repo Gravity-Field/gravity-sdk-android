@@ -301,7 +301,7 @@ class GravitySDK private constructor(
                     sessions.withEventIdentity(entry.identityLifetime, entry.identityProcess, entry.identityVersion, action)
                 },
                 replay = { entry, resolve -> repository.sendDeferredEvent(entry, apiKey, resolve) },
-                onError = { repository.reportEventQueueFailure(it) },
+                onReport = { repository.reportEventQueue(it) },
             )
         }
     }

@@ -3,10 +3,11 @@ package ai.gravityfield.gravity_sdk.network
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.Device
 import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
-import ai.gravityfield.gravity_sdk.outbox.EventHttpFailure
+import ai.gravityfield.gravity_sdk.outbox.DropReason
 import ai.gravityfield.gravity_sdk.outbox.EventOutbox
-import ai.gravityfield.gravity_sdk.outbox.EventQueueDrop
 import ai.gravityfield.gravity_sdk.outbox.EventQueueStore
+import ai.gravityfield.gravity_sdk.outbox.QueueReport
+import ai.gravityfield.gravity_sdk.outbox.StorageOperation
 import ai.gravityfield.gravity_sdk.outbox.QueuedEvent
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.session.UserIdStorage
@@ -48,7 +49,7 @@ class EventQueueDiagnosticsTest {
         ShadowLog.clear()
     }
 
-    @Test fun queuedHttpFailuresReportCanonicalUidAndLogSanitizedEndpointAndStatus() = runBlocking {
+    @Test fun queuedServerFailuresAreLoggedLocallyButNotReported() = runBlocking {
         val h = Harness()
         try {
             val queue = h.queue(Store(listOf(h.entry())))
@@ -56,57 +57,109 @@ class EventQueueDiagnosticsTest {
 
             assertEquals(2, h.eventPaths.size)
             assertTrue(h.eventPaths.all { it == "/event" })
-            assertEquals("Repeated identical failures share one backend report", 1, h.reports.size)
-            val report = h.reports.single()
-            assertEquals("canonical-uid", report.getString("uid"))
-            assertTrue(report.toString(), report.getString("message").contains("HTTP 503"))
-            val failures = queueLogs()
-            assertEquals("Dedup must preserve both local failures", 2, failures.size)
-            assertEquals(failures[0], failures[1])
+            assertEquals("A deferred server failure sends no report (row 3)", 0, h.reports.size)
             val debug = ShadowLog.getLogs().filter { it.type == Log.DEBUG }.joinToString("\n") { it.msg }
             assertTrue("Request debug log must retain its method and endpoint: $debug", debug.contains("POST") && debug.contains("/event"))
             assertTrue("Response debug log must retain HTTP status: $debug", debug.contains("503"))
-            assertClean(logs() + report.toString())
+            assertClean(logs())
         } finally { h.close() }
     }
 
-    @Test fun realExpiryOverflowAndAttemptLimitDropsReportReasonsWithStableDedupText() = runBlocking {
+    @Test fun summaryMessagesKeepCountsInExtra() = runBlocking {
         val h = Harness()
         try {
-            val entries = listOf(
-                h.entry(createdAt = 0),
-                h.entry(createdAt = 999),
-                h.entry(createdAt = 1000, attempts = 4),
+            h.report(QueueReport.Dropped(DropReason.EXPIRED, 3)); h.joinReports()
+            val report = h.reports.single()
+            assertEquals("[EventQueue] Event queue dropped entries: expired", report.getString("message"))
+            assertEquals("warning", report.getString("level"))
+            assertEquals("3", report.getJSONObject("extra").getString("count"))
+            assertEquals("canonical-uid", report.getString("uid"))
+            assertTrue("The local log keeps the count: ${queueLogs()}", queueLogs().single().contains("3"))
+        } finally { h.close() }
+    }
+
+    @Test fun everyQueueReportHasItsMessageLevelAndExtra() = runBlocking {
+        val h = Harness()
+        try {
+            val expected = listOf(
+                Triple(QueueReport.Dropped(DropReason.OVERFLOW, 2), "[EventQueue] Event queue dropped entries: overflow", "warning") to mapOf("count" to "2"),
+                Triple(QueueReport.Dropped(DropReason.RETRY_BUDGET, 4, errors = listOf("HTTP 503", "IllegalStateException")),
+                    "[EventQueue] Event queue dropped entries: retry budget", "warning") to
+                    mapOf("count" to "4", "error" to "HTTP 503", "errors" to "HTTP 503; IllegalStateException"),
+                Triple(QueueReport.Dropped(DropReason.REJECTED, 1, 413), "[EventQueue] Event queue dropped entries: HTTP 413", "warning") to mapOf("count" to "1"),
+                Triple(QueueReport.ServerIncident(503, null), "[EventQueue] Event delivery failed: HTTP 503", "warning") to emptyMap(),
+                Triple(QueueReport.ServerIncident(429, 120_000L), "[EventQueue] Event delivery failed: HTTP 429 (Retry-After)", "warning") to mapOf("retryAfterMs" to "120000"),
+                Triple(QueueReport.ConfigurationPause(401), "[EventQueue] Event queue paused: HTTP 401", "error") to emptyMap(),
+                Triple(QueueReport.LocalFailure("IllegalStateException"), "[EventQueue] Event send failed locally: IllegalStateException", "error") to emptyMap(),
+                Triple(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException"), "[EventQueue] Event queue storage unavailable: write IOException", "error") to emptyMap(),
+                Triple(QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"), "[EventQueue] Event queue storage unavailable: delete IOException", "warning") to emptyMap(),
+                Triple(QueueReport.Unreadable(2, 1), "[EventQueue] Event queue entries unreadable", "error") to mapOf("lost" to "2", "futureVersion" to "1"),
+                Triple(QueueReport.UnreadableResponse, "[EventQueue] Event response unreadable", "warning") to emptyMap(),
+                Triple(QueueReport.BodyTooLarge, "[EventQueue] Event too large to persist", "warning") to emptyMap(),
+                Triple(QueueReport.Tls, "[${ReportPolicy.TLS_PREFIX}] ${ReportPolicy.TLS_MESSAGE}", "warning") to emptyMap(),
             )
-            val queue = h.queue(Store(entries), OfflineQueueSettings(maxEntries = 1, maxAgeMillis = 1000))
-            queue.flush()
-            h.joinReports()
-            assertEquals(0, queue.pendingCount())
-            assertEquals(1, h.eventPaths.size)
-            assertEquals("Three drop reasons plus the HTTP failure must report", 4, h.reports.size)
-            for (reason in listOf("expired", "overflow", "attempt-limit")) {
-                assertEquals(reason, 1, h.reports.count { it.getString("message").contains(reason) })
-            }
-            assertTrue(h.reports.all { it.getString("uid") == "canonical-uid" })
-            val before = queueLogs().size
-            for (reason in listOf("expired", "overflow", "attempt-limit")) {
-                h.report(EventQueueDrop(reason, 9))
-                h.joinReports()
-            }
-            h.report(EventHttpFailure(503))
-            h.joinReports()
-            assertEquals("Drop counts must not create distinct backend fingerprints", 4, h.reports.size)
-            assertEquals("Each deduplicated failure must remain visible locally", before + 4, queueLogs().size)
-            for (reason in listOf("expired", "overflow", "attempt-limit")) {
-                assertTrue("Local drop logs retain count for $reason: ${queueLogs()}",
-                    queueLogs().any { it.contains(reason) && it.contains("9") })
+            for ((case, extra) in expected) {
+                val before = h.reports.size
+                h.report(case.first); h.joinReports()
+                val report = h.reports.drop(before).single()
+                assertEquals(case.third, case.second, report.getString("message"))
+                assertEquals(case.second, case.third, report.getString("level"))
+                val sent = report.optJSONObject("extra")?.let { json -> json.keys().asSequence().associateWith { json.getString(it) } }.orEmpty()
+                assertEquals(case.second, extra, sent)
             }
             assertClean(logs() + h.reports.toString())
         } finally { h.close() }
     }
 
+    @Test fun dropDescriptionsAreBoundedSanitizedAndAtMostFive() = runBlocking {
+        val h = Harness()
+        try {
+            val long = "IllegalStateException https://user:URL-SECRET@host.test/path " + "x".repeat(5_000)
+            val errors = listOf(long) + (1..9).map { "HTTP 50$it" }
+            h.report(QueueReport.Dropped(DropReason.RETRY_BUDGET, 10, errors = errors)); h.joinReports()
+            val extra = h.reports.single().getJSONObject("extra")
+            assertTrue(extra.getString("error").length <= QueueReport.MAX_DESCRIPTION_LENGTH)
+            assertEquals(5, extra.getString("errors").split("; ").size)
+            assertTrue(extra.getString("errors").length <= 5 * (QueueReport.MAX_DESCRIPTION_LENGTH + 2))
+            assertClean(logs() + h.reports.toString())
+        } finally { h.close() }
+    }
+
+    @Test fun realExpiryOverflowAndRetryBudgetDropsAreSummariesWithStableTypes() = runBlocking {
+        val h = Harness()
+        try {
+            val entries = listOf(
+                h.entry(createdAt = 86_398_500),
+                h.entry(createdAt = 86_400_000),
+                h.entry(createdAt = 86_400_100, attempts = 9, firstFailure = 0),
+            )
+            val queue = h.queue(Store(entries), OfflineQueueSettings(maxEntries = 1, maxAgeMillis = 1000), now = 86_400_500L)
+            queue.flush()
+            h.joinReports()
+            assertEquals(0, queue.pendingCount())
+            assertEquals(1, h.eventPaths.size)
+            // Reports are sent in the background, so they may arrive in any order.
+            assertEquals(setOf(
+                "[EventQueue] Event queue dropped entries: expired",
+                "[EventQueue] Event queue dropped entries: overflow",
+                "[EventQueue] Event queue dropped entries: retry budget",
+            ), h.reports.map { it.getString("message") }.toSet())
+            assertEquals(3, h.reports.size)
+            val retry = h.reports.single { it.getString("message").endsWith("retry budget") }.getJSONObject("extra")
+            assertEquals("1", retry.getString("count"))
+            assertEquals("HTTP 503", retry.getString("error"))
+            assertTrue(h.reports.all { it.getString("uid") == "canonical-uid" })
+            for (reason in DropReason.values()) {
+                h.report(QueueReport.Dropped(reason, 9, if (reason == DropReason.REJECTED) 400 else null)); h.joinReports()
+            }
+            h.report(QueueReport.Dropped(DropReason.REJECTED, 2, 422)); h.joinReports()
+            assertEquals("Counts do not create new types; HTTP 4xx is one type", 4, h.reports.size)
+            assertClean(logs() + h.reports.toString())
+        } finally { h.close() }
+    }
+
     @Test fun rejectedDiagnosticTransportDoesNotRecursivelyReportItsOwnFailure() = runBlocking {
-        val h = Harness(errorStatus = 500)
+        val h = Harness(errorStatus = 500, eventStatus = 400)
         try {
             h.queue(Store(listOf(h.entry()))).flush()
             h.joinReports()
@@ -118,7 +171,7 @@ class EventQueueDiagnosticsTest {
     }
 
     @Test fun queueDiagnosticsRespectReportingDisabledAndKeepLocalFailure() = runBlocking {
-        val h = Harness()
+        val h = Harness(eventStatus = 400)
         try {
             Logger.errorReportingEnabled = false
             h.queue(Store(listOf(h.entry()))).flush()
@@ -129,25 +182,22 @@ class EventQueueDiagnosticsTest {
         } finally { h.close() }
     }
 
-    @Test fun queueHttpFailuresReportOncePerStatusClassPerLaunch() = runBlocking {
+    @Test fun queueReportsGoOutOncePerStatusClassPerLaunch() = runBlocking {
         val h = Harness()
         try {
-            repeat(12) { index ->
-                h.report(EventHttpFailure(500 + index))
-                h.joinReports()
-            }
-            h.report(EventHttpFailure(400)); h.joinReports()
-            h.report(EventHttpFailure(404)); h.joinReports()
+            repeat(12) { index -> h.report(QueueReport.ServerIncident(500 + index, null)); h.joinReports() }
+            h.report(QueueReport.Dropped(DropReason.REJECTED, 1, 400)); h.joinReports()
+            h.report(QueueReport.Dropped(DropReason.REJECTED, 3, 404)); h.joinReports()
             assertEquals(listOf("HTTP 500", "HTTP 400"),
                 h.reports.map { it.getString("message").substringAfterLast(": ") })
-            assertEquals("Type suppression must not suppress local failures", 14, queueLogs().size)
-            assertTrue(h.reports.all { it.getString("uid") == "canonical-uid" })
+            assertEquals("Type suppression must not suppress local logs", 14, queueLogs().size)
             assertClean(logs() + h.reports.toString())
         } finally { h.close() }
     }
 
+    /** Local queue logs of any level: the counts stay here even when the report is deduplicated. */
     private fun queueLogs(): List<String> = ShadowLog.getLogs()
-        .filter { it.type == Log.ERROR && it.msg.contains("Event queue") }.map { it.msg }
+        .filter { (it.type == Log.ERROR || it.type == Log.WARN) && it.msg.contains("[EventQueue]") }.map { it.msg }
 
     private fun logs() = ShadowLog.getLogs().joinToString("\n") {
         it.msg + (it.throwable?.stackTraceToString() ?: "")
@@ -165,7 +215,7 @@ class EventQueueDiagnosticsTest {
         override fun write(entries: List<QueuedEvent>) { this.entries = entries }
     }
 
-    private class Harness(errorStatus: Int = 200) {
+    private class Harness(errorStatus: Int = 200, eventStatus: Int = 503) {
         val reports = CopyOnWriteArrayList<JSONObject>()
         val eventPaths = CopyOnWriteArrayList<String>()
         private val jobs = CopyOnWriteArrayList<Job>()
@@ -177,7 +227,7 @@ class EventQueueDiagnosticsTest {
                 }
                 path.startsWith("/event") -> {
                     eventPaths += path
-                    503 to """{"detail":"HTTP-BODY-SECRET"}"""
+                    eventStatus to """{"detail":"HTTP-BODY-SECRET"}"""
                 }
                 else -> 404 to "{}"
             }
@@ -193,22 +243,24 @@ class EventQueueDiagnosticsTest {
             device = { Device("fixture-agent", "device-id", null, null) },
             // A secret-bearing proxyUrl: the queue reads it at send time and must never log it.
             endpoint = { server.url.replace("http://", "http://proxy-user:URL-SECRET@") },
+            // A limit above the number of report types one test sends.
+            errorReportLimiter = ErrorReportLimiter(limit = 100),
             errorEndpoint = { "${server.url}/error" },
         )
         // Queue reports go through Logger, like every other report.
         init { Logger.reportTarget = { repo } }
 
-        fun entry(createdAt: Long = 1000, attempts: Int = 0) = QueuedEvent(
+        fun entry(createdAt: Long = 1000, attempts: Int = 0, firstFailure: Long? = null) = QueuedEvent(
             body = """{"user":{"uid":"canonical-uid"},"data":[{"name":"fixture-event"}]}""",
-            createdAtMillis = createdAt, attempts = attempts,
+            createdAtMillis = createdAt, attempts = attempts, firstServerFailureAtMillis = firstFailure,
         )
 
-        fun queue(store: EventQueueStore, settings: OfflineQueueSettings = OfflineQueueSettings()) = EventOutbox(
+        fun queue(store: EventQueueStore, settings: OfflineQueueSettings = OfflineQueueSettings(), now: Long = 1000L) = EventOutbox(
             store, { settings }, { repo.sendQueuedEvent(it, "AUTH-SECRET") },
-            now = { 1000L }, onError = { report(it) }, jitter = { 0.5 },
+            now = { now }, onReport = { report(it) }, retryClock = { 0L }, jitter = { 0.5 },
         )
 
-        fun report(error: Exception) { repo.reportEventQueueFailure(error)?.let { jobs += it } }
+        fun report(report: QueueReport) { repo.reportEventQueue(report)?.let { jobs += it } }
 
         suspend fun joinReports() {
             // The queue callback has returned before this call; joining returned work is the

@@ -203,14 +203,14 @@ class EventOutboxTest {
         }
         for (status in listOf(400, 401, 403, 404, 410, 600)) {
             var sends = 0
-            val failures = mutableListOf<Exception>()
+            val failures = mutableListOf<QueueReport>()
             val queue = EventOutbox(Store(), { OfflineQueueSettings() }, { sends++; EventDeliveryResponse(status, "private error") },
-                onError = { failures += it })
+                onReport = { failures += it })
             assertNull(queue.submit(body, System.currentTimeMillis()))
             queue.flush()
             assertEquals(1, sends)
             assertEquals(0, queue.pendingCount())
-            assertEquals(status, (failures.single() as EventHttpFailure).status)
+            assertEquals(QueueReport.Dropped(DropReason.REJECTED, 1, status), failures.single())
             assertFalse(failures.single().toString().contains("private error"))
         }
     }
@@ -308,20 +308,22 @@ class EventOutboxTest {
 
     @Test fun expirationOverflowAndAttemptLimitDropsAreReportedWithoutEventData() = runBlocking {
         var now = 1000L
-        val reports = mutableListOf<Exception>()
+        val reports = mutableListOf<QueueReport>()
         val store = Store().apply { entries = listOf(
             QueuedEvent(body = "EXPIRED-SECRET", createdAtMillis = 0L),
             QueuedEvent(body = "OVERFLOW-SECRET", createdAtMillis = 999L),
-            QueuedEvent(body = "REJECTED-SECRET", createdAtMillis = 1000L, attempts = 4),
+            QueuedEvent(body = "REJECTED-SECRET", createdAtMillis = 1000L, attempts = 9, firstServerFailureAtMillis = 0L),
         ) }
+        now = 86_400_000L
+        store.entries = store.entries.map { it.copy(createdAtMillis = it.createdAtMillis + now - 1000L) }
         val queue = EventOutbox(store, { OfflineQueueSettings(maxEntries = 1, maxAgeMillis = 1000L) }, {
             EventDeliveryResponse(503, "BODY-SECRET")
-        }, now = { now }, onError = { reports += it })
+        }, now = { now }, onReport = { reports += it })
         queue.flush()
         assertEquals(0, queue.pendingCount())
         val diagnostics = reports.joinToString("\n")
-        for (reason in listOf("expired", "overflow", "attempt-limit"))
-            assertTrue("Missing drop diagnostic: $reason", diagnostics.contains(reason))
+        assertEquals(listOf(DropReason.EXPIRED, DropReason.OVERFLOW, DropReason.RETRY_BUDGET),
+            reports.map { (it as QueueReport.Dropped).reason })
         assertFalse(diagnostics.contains("SECRET"))
         val count = reports.size
         queue.pendingCount()
@@ -332,11 +334,11 @@ class EventOutboxTest {
     @Test fun refusedReserveWriteSendsOnlineWithoutClaimingPendingDelivery() = runBlocking {
         val store = Store().apply { failWrite = true }
         var sends = 0
-        val errors = mutableListOf<Exception>()
+        val errors = mutableListOf<QueueReport>()
         val queue = EventOutbox(store, { OfflineQueueSettings() }, {
             assertEquals(body, it.body)
             sends++; EventDeliveryResponse(204, "accepted")
-        }, now = { 1000L }, onError = { errors += it })
+        }, now = { 1000L }, onReport = { errors += it })
         assertEquals("accepted", queue.submit(body, 1000L))
         assertEquals(1, sends)
         assertEquals(0, queue.pendingCount())
@@ -349,18 +351,17 @@ class EventOutboxTest {
 
     @Test fun corruptDiskQueueIsResetReportedOnceAndNewEventsStillDeliver() = runBlocking {
         val file = File(temporary.root, "corrupt.json").apply { writeText("{broken-secret") }
-        val errors = mutableListOf<Exception>()
+        val errors = mutableListOf<QueueReport>()
         var sends = 0
         val queue = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
             sends++; EventDeliveryResponse(204, "")
-        }, now = { 1000L }, onError = { errors += it })
+        }, now = { 1000L }, onReport = { errors += it })
         queue.submit(body, 1000L)
         queue.flush()
         assertEquals(1, sends)
         assertEquals(0, queue.pendingCount())
         assertTrue(FileEventQueueStore(file).read().isEmpty())
-        assertEquals(1, errors.size)
-        assertFalse(errors.single().toString().contains("broken-secret"))
+        assertEquals(listOf<QueueReport>(QueueReport.Unreadable(lost = 1, futureVersion = 0)), errors)
     }
 
     @Test fun unreadableStorageStillAllowsBestEffortOnlineDelivery() = runBlocking {

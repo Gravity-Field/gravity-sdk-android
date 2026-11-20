@@ -48,6 +48,13 @@ internal object Logger {
         }
     }
 
+    /** Logs a warning locally only; [warning] also reports it. */
+    fun w(prefix: String, message: String) {
+        if (LogLevel.INFO.priority >= logLevel.priority) {
+            Log.w(TAG, "[$prefix] $message")
+        }
+    }
+
     /**
      * Logs an error and, with [sendToBack], reports it to sdk-sentry (one report per type per
      * launch). [cause] is the failure being reported: [ReportPolicy] drops the report for a network
@@ -79,11 +86,8 @@ internal object Logger {
         cause: Throwable? = null,
         extra: Map<String, String> = emptyMap(),
     ) {
-        val fullMessage = "[$prefix] $message"
-        if (LogLevel.INFO.priority >= logLevel.priority) {
-            Log.w(TAG, fullMessage)
-        }
-        send(fullMessage, "", LogMessageLevel.WARNING, extra, cause)
+        w(prefix, message)
+        send("[$prefix] $message", "", LogMessageLevel.WARNING, extra, cause)
     }
 
     /**

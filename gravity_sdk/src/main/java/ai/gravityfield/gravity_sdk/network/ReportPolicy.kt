@@ -1,6 +1,5 @@
 package ai.gravityfield.gravity_sdk.network
 
-import ai.gravityfield.gravity_sdk.outbox.EventHttpFailure
 import io.ktor.client.plugins.ResponseException
 import java.io.EOFException
 import java.io.FileNotFoundException
@@ -74,7 +73,6 @@ internal object ReportPolicy {
         val status = when (error) {
             is ResponseException -> error.response.status.value
             is EngagementHttpException -> error.status
-            is EventHttpFailure -> error.status
             else -> return ReportVerdict.SEND
         }
         if (status == 499) return ReportVerdict.SKIP
