@@ -432,14 +432,14 @@ internal class GravityRepository(
             }
             val lifetime = identity.eventIdentity
             val owner = lifetime?.let { EventOwner(it.token.await(), it.process, it.version) }
-            reservation = delivery.queue.reserve(originalBody.toString(), delivery.url, raisedAt.time, delivery.epoch, owner)
+            reservation = delivery.queue.reserve(originalBody.toString(), raisedAt.time, delivery.epoch, owner)
             if (!delivery.isCurrent()) return null
             return sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
                 if (!delivery.isCurrent()) return@execute null
                 // acquire() already implements main's live ownership: freeze known owners only.
                 val body = JsonObject(originalBody + ("user" to json.encodeToJsonElement(requestUser))).toString()
                 val raw = reservation?.let { delivery.queue.sendReserved(it, body) }
-                    ?: if (reservation == null) delivery.queue.submit(body, delivery.url, raisedAt.time, delivery.epoch, owner) else null
+                    ?: if (reservation == null) delivery.queue.submit(body, raisedAt.time, delivery.epoch, owner) else null
                 raw?.let { parseCampaignIdsResponse(it) }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -467,7 +467,7 @@ internal class GravityRepository(
         if (!usesSdkEventQueue) return null
         val sdk = GravitySDK.initializedInstanceOrNull ?: return null
         val queue = sdk.eventOutbox
-        return EventSubmission(queue, queue.epoch, sdk.section, "${sdk.proxyUrl ?: BASE_URL}$EVENT")
+        return EventSubmission(queue, queue.epoch, sdk.section)
     }
 
     internal suspend fun sendDeferredEvent(
@@ -499,10 +499,12 @@ internal class GravityRepository(
 
     private data class DeferredEventDelivery(val response: EventDeliveryResponse, val user: User?)
 
+    /** The route is the current `proxyUrl`, read per send; the stored body goes out unchanged. */
     internal suspend fun sendQueuedEvent(entry: QueuedEvent, apiKey: String): EventDeliveryResponse {
-        val uri = java.net.URI(entry.url)
+        val url = "${endpoint()}$EVENT"
+        val uri = java.net.URI(url)
         require(uri.scheme?.lowercase() in listOf("http", "https") && uri.host != null) { "Invalid event endpoint" }
-        val response = client.post(entry.url) {
+        val response = client.post(url) {
             expectSuccess = false
             header("Authorization", "Bearer $apiKey")
             setBody(TextContent(entry.body, ContentType.Application.Json))

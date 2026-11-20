@@ -55,7 +55,7 @@ class EventQueueDiagnosticsTest {
             repeat(2) { queue.flush(); h.joinReports() }
 
             assertEquals(2, h.eventPaths.size)
-            assertTrue(h.eventPaths.all { it == "/event?token=URL-SECRET" })
+            assertTrue(h.eventPaths.all { it == "/event" })
             assertEquals("Repeated identical failures share one backend report", 1, h.reports.size)
             val report = h.reports.single()
             assertEquals("canonical-uid", report.getString("uid"))
@@ -188,13 +188,14 @@ class EventQueueDiagnosticsTest {
             sessions = sessions,
             section = { "queue-diagnostics" },
             device = { Device("fixture-agent", "device-id", null, null) },
-            endpoint = { server.url },
+            // A secret-bearing proxyUrl: the queue reads it at send time and must never log it.
+            endpoint = { server.url.replace("http://", "http://proxy-user:URL-SECRET@") },
             errorEndpoint = { "${server.url}/error" },
         )
 
         fun entry(createdAt: Long = 1000, attempts: Int = 0) = QueuedEvent(
             body = """{"user":{"uid":"canonical-uid"},"data":[{"name":"fixture-event"}]}""",
-            url = "${server.url}/event?token=URL-SECRET", createdAtMillis = createdAt, attempts = attempts,
+            createdAtMillis = createdAt, attempts = attempts,
         )
 
         fun queue(store: EventQueueStore, settings: OfflineQueueSettings = OfflineQueueSettings()) = EventOutbox(

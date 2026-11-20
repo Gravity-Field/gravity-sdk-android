@@ -12,7 +12,6 @@ import org.junit.rules.TemporaryFolder
 class EventOutboxTest {
     @get:Rule val temporary = TemporaryFolder()
     private val body = """{"user":{"uid":"original"},"data":[{"eventTime":"original-time","customProps":{"flag":false}}]}"""
-    private val url = "http://127.0.0.1/event"
     private class Store : EventQueueStore {
         var entries = emptyList<QueuedEvent>()
         var failWrite = false
@@ -30,7 +29,7 @@ class EventOutboxTest {
             seen += it.body
             throw IOException("response lost after server received request")
         }, now = { 1000L })
-        assertNull(first.submit(body, url, 1000L))
+        assertNull(first.submit(body, 1000L))
         val restarted = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
             seen += it.body; EventDeliveryResponse(200, """{"user":{"uid":"obsolete"},"campaigns":[{}]}""")
         }, now = { 2000L })
@@ -44,7 +43,7 @@ class EventOutboxTest {
     @Test fun aFailedHeadPausesTheWholeFiftyEntryQueueWithoutOvertaking() = runBlocking {
         for (networkFailure in listOf(false, true)) {
             val store = Store().apply { entries = (0 until 50).map {
-                QueuedEvent(body = "event-$it", url = url, createdAtMillis = 1000L)
+                QueuedEvent(body = "event-$it", createdAtMillis = 1000L)
             } }
             val seen = mutableListOf<String>()
             val queue = EventOutbox(store, { OfflineQueueSettings() }, {
@@ -59,7 +58,7 @@ class EventOutboxTest {
 
     @Test fun restartedQueueIgnoresAnObsoletePersistedRetryDeadline() = runBlocking {
         val file = File(temporary.root, "old-clock.json")
-        file.writeText("""[{"id":"legacy","body":"saved","url":"$url","createdAtMillis":1000,"nextAttemptAtMillis":9223372036854775807}]""")
+        file.writeText("""[{"id":"legacy","body":"saved","url":"http://127.0.0.1/event","createdAtMillis":1000,"nextAttemptAtMillis":9223372036854775807}]""")
         var sends = 0
         val queue = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
             sends++; EventDeliveryResponse(204, "")
@@ -95,7 +94,7 @@ class EventOutboxTest {
         var tick = 0L
         var sends = 0
         val store = Store().apply { entries = (0 until 50).map {
-            QueuedEvent(body = "event-$it", url = url, createdAtMillis = 1000L)
+            QueuedEvent(body = "event-$it", createdAtMillis = 1000L)
         } }
         val queue = EventOutbox(store, { OfflineQueueSettings() }, {
             sends++; assertEquals("event-0", it.body); throw IOException()
@@ -118,7 +117,7 @@ class EventOutboxTest {
         val queue = EventOutbox(Store(), { OfflineQueueSettings() }, {
             sends++; EventDeliveryResponse(503, "")
         }, now = { 1000L }, retryClock = { tick }, jitter = { 0.5 })
-        repeat(50) { queue.submit(body, url, 1000L) }
+        repeat(50) { queue.submit(body, 1000L) }
         repeat(50) { queue.flush(force = false) }
         assertEquals(50, sends)
         tick = 5000
@@ -136,7 +135,7 @@ class EventOutboxTest {
         for (serverFailure in listOf(false, true)) {
             var healthy = false
             var sends = 0
-            val store = Store().apply { entries = listOf(QueuedEvent(body = body, url = url, createdAtMillis = 1000L)) }
+            val store = Store().apply { entries = listOf(QueuedEvent(body = body, createdAtMillis = 1000L)) }
             val queue = EventOutbox(store, { OfflineQueueSettings() }, {
                 sends++
                 if (healthy) EventDeliveryResponse(204, "")
@@ -190,7 +189,7 @@ class EventOutboxTest {
         for (status in listOf(408, 429, 500, 503)) {
             var now = 1000L
             var sends = 0
-            val stored = Store().apply { entries = listOf(QueuedEvent(body = body, url = url, createdAtMillis = now)) }
+            val stored = Store().apply { entries = listOf(QueuedEvent(body = body, createdAtMillis = now)) }
             val queue = EventOutbox(stored, { OfflineQueueSettings() }, {
                 sends++; EventDeliveryResponse(if (sends == 1) status else 204, "")
             }, now = { now }, retryClock = { now }, jitter = { 0.5 })
@@ -207,7 +206,7 @@ class EventOutboxTest {
             val failures = mutableListOf<Exception>()
             val queue = EventOutbox(Store(), { OfflineQueueSettings() }, { sends++; EventDeliveryResponse(status, "private error") },
                 onError = { failures += it })
-            assertNull(queue.submit(body, url, System.currentTimeMillis()))
+            assertNull(queue.submit(body, System.currentTimeMillis()))
             queue.flush()
             assertEquals(1, sends)
             assertEquals(0, queue.pendingCount())
@@ -226,7 +225,7 @@ class EventOutboxTest {
                 if (networkFailure) throw IOException("offline")
                 EventDeliveryResponse(status, "")
             }, now = { 1000L })
-            queue().submit(body, url, 1000L)
+            queue().submit(body, 1000L)
             assertEquals("The online failure is outside the queue retry budget", 0,
                 FileEventQueueStore(file).read().single().attempts)
             for (count in 1..4) {
@@ -248,8 +247,8 @@ class EventOutboxTest {
 
     @Test fun exhaustedServerBudgetDoesNotBlockTheFollowingEvent() = runBlocking {
         val store = Store().apply { entries = listOf(
-            QueuedEvent(body = "exhausted", url = url, createdAtMillis = 1000L, attempts = 4),
-            QueuedEvent(body = "following", url = url, createdAtMillis = 1000L),
+            QueuedEvent(body = "exhausted", createdAtMillis = 1000L, attempts = 4),
+            QueuedEvent(body = "following", createdAtMillis = 1000L),
         ) }
         val seen = mutableListOf<String>()
         val queue = EventOutbox(store, { OfflineQueueSettings() }, {
@@ -270,7 +269,7 @@ class EventOutboxTest {
             throw IOException("offline")
         }, now = { now })
         repeat(501) { index ->
-            queue.submit("event-$index", url, now)
+            queue.submit("event-$index", now)
             now++
         }
         assertEquals(500, queue.pendingCount())
@@ -294,11 +293,11 @@ class EventOutboxTest {
             if (!online) throw IOException()
             seen += it.body; EventDeliveryResponse(204, "")
         }, now = { now })
-        queue.submit("oldest", url, now)
+        queue.submit("oldest", now)
         now++
-        queue.submit("middle", url, now)
+        queue.submit("middle", now)
         now++
-        queue.submit("newest", url, now)
+        queue.submit("newest", now)
         assertEquals(listOf("middle", "newest"), store.entries.map { it.body })
         online = true
         now += 7000
@@ -311,9 +310,9 @@ class EventOutboxTest {
         var now = 1000L
         val reports = mutableListOf<Exception>()
         val store = Store().apply { entries = listOf(
-            QueuedEvent(body = "EXPIRED-SECRET", url = url, createdAtMillis = 0L),
-            QueuedEvent(body = "OVERFLOW-SECRET", url = url, createdAtMillis = 999L),
-            QueuedEvent(body = "REJECTED-SECRET", url = url, createdAtMillis = 1000L, attempts = 4),
+            QueuedEvent(body = "EXPIRED-SECRET", createdAtMillis = 0L),
+            QueuedEvent(body = "OVERFLOW-SECRET", createdAtMillis = 999L),
+            QueuedEvent(body = "REJECTED-SECRET", createdAtMillis = 1000L, attempts = 4),
         ) }
         val queue = EventOutbox(store, { OfflineQueueSettings(maxEntries = 1, maxAgeMillis = 1000L) }, {
             EventDeliveryResponse(503, "BODY-SECRET")
@@ -338,7 +337,7 @@ class EventOutboxTest {
             assertEquals(body, it.body)
             sends++; EventDeliveryResponse(204, "accepted")
         }, now = { 1000L }, onError = { errors += it })
-        assertEquals("accepted", queue.submit(body, url, 1000L))
+        assertEquals("accepted", queue.submit(body, 1000L))
         assertEquals(1, sends)
         assertEquals(0, queue.pendingCount())
         assertTrue(store.entries.isEmpty())
@@ -355,7 +354,7 @@ class EventOutboxTest {
         val queue = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
             sends++; EventDeliveryResponse(204, "")
         }, now = { 1000L }, onError = { errors += it })
-        queue.submit(body, url, 1000L)
+        queue.submit(body, 1000L)
         queue.flush()
         assertEquals(1, sends)
         assertEquals(0, queue.pendingCount())
@@ -368,7 +367,7 @@ class EventOutboxTest {
         val store = Store().apply { failRead = true }
         var sends = 0
         val queue = EventOutbox(store, { OfflineQueueSettings() }, { sends++; EventDeliveryResponse(204, "") }, now = { 1000L })
-        assertEquals("", queue.submit(body, url, 1000L))
+        assertEquals("", queue.submit(body, 1000L))
         assertEquals(1, sends)
         assertEquals(0, queue.pendingCount())
         store.failRead = false
@@ -378,14 +377,14 @@ class EventOutboxTest {
 
     @Test fun readIoFailurePreservesTheIntactBacklogUntilStorageRecovers() = runBlocking {
         val store = Store().apply {
-            entries = listOf(QueuedEvent(body = "original-backlog", url = url, createdAtMillis = 1000L))
+            entries = listOf(QueuedEvent(body = "original-backlog", createdAtMillis = 1000L))
             failRead = true
         }
         val sent = mutableListOf<String>()
         val queue = EventOutbox(store, { OfflineQueueSettings() }, {
             sent += it.body; EventDeliveryResponse(204, "")
         }, now = { 1000L })
-        queue.submit(body, url, 1000L)
+        queue.submit(body, 1000L)
         assertEquals(listOf(body), sent)
         assertEquals("Read refusal is not corrupt data", "original-backlog", store.entries.single().body)
         store.failRead = false
@@ -401,7 +400,7 @@ class EventOutboxTest {
         val queue = EventOutbox(Store(), { OfflineQueueSettings() }, {
             sends++; entered.complete(Unit); release.await(); EventDeliveryResponse(503, "stale")
         }, now = { 1000L })
-        val request = async { queue.submit(body, url, 1000L) }
+        val request = async { queue.submit(body, 1000L) }
         withTimeout(15_000) { entered.await() }
         queue.clear()
         release.complete(Unit)
@@ -415,7 +414,7 @@ class EventOutboxTest {
         val store = Store()
         var sends = 0
         val queue = EventOutbox(store, { OfflineQueueSettings() }, { sends++; throw IOException() }, now = { 1000L })
-        queue.submit(body, url, 1000L)
+        queue.submit(body, 1000L)
         store.failWrite = true
         try { queue.clear(); fail("clear must report refused storage") } catch (_: IOException) {}
         store.failWrite = false
@@ -430,12 +429,12 @@ class EventOutboxTest {
         var sends = 0
         var online = false
         val queue = EventOutbox(store, { configuration }, { sends++; if (!online) throw IOException(); EventDeliveryResponse(204, "") }, now = { 1000L })
-        queue.submit(body, url, 1000L)
+        queue.submit(body, 1000L)
         configuration = configuration.copy(enabled = false)
         queue.flush()
         assertEquals(1, sends)
         online = true
-        assertEquals("", queue.submit("new", url, 1001L))
+        assertEquals("", queue.submit("new", 1001L))
         assertEquals(1, queue.pendingCount())
         configuration = configuration.copy(enabled = true)
         queue.flush()
@@ -445,7 +444,7 @@ class EventOutboxTest {
 
     @Test fun workerResumesPersistedWorkAndWakeRespectsBackoff() = runBlocking {
         var now = 1000L
-        val store = Store().apply { entries = listOf(QueuedEvent(body = body, url = url, createdAtMillis = now)) }
+        val store = Store().apply { entries = listOf(QueuedEvent(body = body, createdAtMillis = now)) }
         val delivered = CompletableDeferred<Unit>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val queue = EventOutbox(store, { OfflineQueueSettings() }, { delivered.complete(Unit); EventDeliveryResponse(204, "") }, now = { now })
@@ -458,7 +457,7 @@ class EventOutboxTest {
     }
     @Test fun concurrentFreshCallsKeepTheirOwnResponses() = runBlocking {
         val queue = EventOutbox(Store(), { OfflineQueueSettings() }, { EventDeliveryResponse(200, it.body) }, now = { 1000L })
-        val results = (1..20).map { id -> async(Dispatchers.Default) { queue.submit("body-$id", url, 1000L) } }.awaitAll()
+        val results = (1..20).map { id -> async(Dispatchers.Default) { queue.submit("body-$id", 1000L) } }.awaitAll()
         assertEquals((1..20).map { "body-$it" }, results)
         assertEquals(0, queue.pendingCount())
     }
@@ -467,8 +466,8 @@ class EventOutboxTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val storage = Store().apply { entries = listOf(
-            QueuedEvent(body = "first", url = url, createdAtMillis = 1000L),
-            QueuedEvent(body = "second", url = url, createdAtMillis = 1000L),
+            QueuedEvent(body = "first", createdAtMillis = 1000L),
+            QueuedEvent(body = "second", createdAtMillis = 1000L),
         ) }
         val seen = mutableListOf<String>()
         val queue = EventOutbox(storage, { OfflineQueueSettings() }, {
@@ -494,7 +493,7 @@ class EventOutboxTest {
             store.failWrite = true
             EventDeliveryResponse(200, "accepted")
         }, now = { now })
-        queue.submit(body, url, now)
+        queue.submit(body, now)
         online = true
         queue.flush()
         val acceptedSends = sends
@@ -507,8 +506,8 @@ class EventOutboxTest {
 
     @Test fun permanentHeadDoesNotBlockFollowingRequestsAndOverflowKeepsNewestBodies() = runBlocking {
         val store = Store().apply { entries = listOf(
-            QueuedEvent(body = "permanent", url = url, createdAtMillis = 1000L),
-            QueuedEvent(body = "retained", url = url, createdAtMillis = 1001L),
+            QueuedEvent(body = "permanent", createdAtMillis = 1000L),
+            QueuedEvent(body = "retained", createdAtMillis = 1001L),
         ) }
         val seen = mutableListOf<String>()
         val queue = EventOutbox(store, { OfflineQueueSettings() }, {
@@ -518,7 +517,7 @@ class EventOutboxTest {
         assertEquals(listOf("permanent", "retained"), seen)
         assertEquals(0, queue.pendingCount())
 
-        store.entries = (1..3).map { QueuedEvent(body = "body-$it", url = url, createdAtMillis = 1000L + it) }
+        store.entries = (1..3).map { QueuedEvent(body = "body-$it", createdAtMillis = 1000L + it) }
         seen.clear()
         val limited = EventOutbox(store, { OfflineQueueSettings(maxEntries = 2) }, {
             seen += it.body; EventDeliveryResponse(204, "")
@@ -541,8 +540,8 @@ class EventOutboxTest {
             if (it.body == "older") throw IOException()
             EventDeliveryResponse(200, "fresh response")
         }, now = { 1000L })
-        assertNull(queue.submit("older", url, 1000L))
-        assertEquals("fresh response", queue.submit("fresh", url, 1001L))
+        assertNull(queue.submit("older", 1000L))
+        assertEquals("fresh response", queue.submit("fresh", 1001L))
         assertEquals(listOf("older", "fresh"), seen)
         assertEquals(1, queue.pendingCount())
     }

@@ -63,7 +63,7 @@ class EventBeforeSessionPersistenceTest {
         try {
             withTimeout(15_000) { entered.await() }
             event = async { repo.eventWithQueue(listOf(CustomEvent("pending", "Pending")), Date(1000), page, Options(), sessions.snapshot(),
-                delivery = EventSubmission(queue, queue.epoch, "section", "http://local.test/event")) }
+                delivery = EventSubmission(queue, queue.epoch, "section")) }
             withTimeout(15_000) { written.await() }
             assertEquals(1, disk.read().size)
             assertFalse(owner.isCompleted)
@@ -137,7 +137,7 @@ class EventBeforeSessionPersistenceTest {
         try {
             withTimeout(15_000) { entered.await() }
             event = async { repo.eventWithQueue(listOf(CustomEvent("known", "Known")), Date(1000), page, Options(), sessions.snapshot(),
-                delivery = EventSubmission(queue, queue.epoch, "section", "http://local.test/event")) }
+                delivery = EventSubmission(queue, queue.epoch, "section")) }
             withTimeout(15_000) { written.await() }
             val reserved = disk.read().single().body
             release.complete(Unit)
@@ -195,7 +195,7 @@ class EventBeforeSessionPersistenceTest {
         try {
             withTimeout(15_000) { entered.await() }
             event = async { repo.eventWithQueue(listOf(CustomEvent("anonymous", "Anonymous")), Date(1000), page, Options(), sessions.snapshot(),
-                delivery = EventSubmission(queue, queue.epoch, "section", "http://local.test/event")) }
+                delivery = EventSubmission(queue, queue.epoch, "section")) }
             withTimeout(15_000) { written.await() }
             val original = disk.read().single().body
             when (boundary) {

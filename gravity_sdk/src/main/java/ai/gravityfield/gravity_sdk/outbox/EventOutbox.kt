@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ResolvedEvent(val entry: QueuedEvent, val allowsResponse: Boolean)
-internal data class EventDeliveryResponse(val status: Int, val body: String)
+internal data class EventDeliveryResponse(val status: Int, val body: String, val retryAfter: List<String> = emptyList())
 internal class EventQueueDrop(val reason: String, val count: Int) : Exception("Event queue dropped $count ($reason)")
 internal class EventHttpFailure(val status: Int) : Exception("HTTP $status")
 
@@ -74,9 +74,9 @@ internal class EventOutbox(
 
     /** Holds a durable entry out of background delivery while the online caller awaits its session. */
     suspend fun reserve(
-        body: String, url: String, raisedAtMillis: Long, expectedEpoch: Long, owner: EventOwner? = null,
+        body: String, raisedAtMillis: Long, expectedEpoch: Long, owner: EventOwner? = null,
     ): EventReservation? {
-        val entry = QueuedEvent(body = body, url = url, createdAtMillis = raisedAtMillis,
+        val entry = QueuedEvent(body = body, createdAtMillis = raisedAtMillis,
             identityLifetime = owner?.token, identityProcess = owner?.process, identityVersion = owner?.version ?: 0)
         try {
             return withContext(dispatcher) {
@@ -148,15 +148,15 @@ internal class EventOutbox(
     }
 
     suspend fun submit(
-        body: String, url: String, raisedAtMillis: Long, expectedEpoch: Long = epoch, owner: EventOwner? = null,
+        body: String, raisedAtMillis: Long, expectedEpoch: Long = epoch, owner: EventOwner? = null,
     ): String? = withContext(dispatcher) {
         if (state.withLock { generation != expectedEpoch }) return@withContext null
         if (!settings().enabled) {
-            val entry = QueuedEvent(body = body, url = url, createdAtMillis = raisedAtMillis)
+            val entry = QueuedEvent(body = body, createdAtMillis = raisedAtMillis)
             val response = sendWithoutQueue(entry)
             return@withContext state.withLock { response.takeIf { generation == expectedEpoch } }
         }
-        val reservation = reserve(body, url, raisedAtMillis, expectedEpoch, owner) ?: return@withContext null
+        val reservation = reserve(body, raisedAtMillis, expectedEpoch, owner) ?: return@withContext null
         try {
             sendReserved(reservation, body)
         } finally { release(reservation) }

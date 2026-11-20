@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
 /** Small real HTTP server shared by headless contract tests. */
@@ -14,6 +15,12 @@ internal class HeadlessRecordingServer(private val respond: (String, JSONObject)
     val url = "http://127.0.0.1:${serverSocket.localPort}"
 
     var observeRawBody: ((String) -> Unit)? = null
+
+    /** Request paths (with query) and raw request bodies, in arrival order. */
+    val paths: List<String> get() = recordedPaths
+    val bodies: List<String> get() = recordedBodies
+    private val recordedPaths = CopyOnWriteArrayList<String>()
+    private val recordedBodies = CopyOnWriteArrayList<String>()
 
     fun start() {
         thread(name = "RecordingServer", isDaemon = true) {
@@ -55,6 +62,8 @@ internal class HeadlessRecordingServer(private val respond: (String, JSONObject)
             }
             val path = requestLine.split(" ").getOrElse(1) { "" }
             val rawBody = String(bodyBytes, 0, read)
+            recordedPaths += path
+            recordedBodies += rawBody
             observeRawBody?.invoke(rawBody)
             val body = runCatching { JSONObject(rawBody) }.getOrDefault(JSONObject())
             // A null response closes the connection without sending HTTP headers.

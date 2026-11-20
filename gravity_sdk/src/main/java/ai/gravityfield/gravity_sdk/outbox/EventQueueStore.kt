@@ -8,17 +8,25 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+internal const val QUEUED_EVENT_SCHEMA = 1
+
+/**
+ * A stored `/event` request. The destination is not stored: the queue namespace (API key +
+ * section) fixes the environment, and the current `proxyUrl` is resolved at send time.
+ * Legacy entries with a `url` field still decode; the field is ignored.
+ */
 @Serializable
 internal data class QueuedEvent(
     val id: String = UUID.randomUUID().toString(),
     val body: String,
-    val url: String,
     val createdAtMillis: Long,
     val attempts: Int = 0,
+    val firstServerFailureAtMillis: Long? = null,
     val identityLifetime: String? = null,
     val identityProcess: String? = null,
     val identityVersion: Long = 0,
     val finalAnonymous: Boolean = false,
+    val v: Int = QUEUED_EVENT_SCHEMA,
 )
 
 internal class CorruptEventQueue : Exception("Unreadable event queue data")

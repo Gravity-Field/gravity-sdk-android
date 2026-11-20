@@ -5,7 +5,6 @@ internal data class EventSubmission(
     val queue: EventOutbox,
     val epoch: Long,
     val section: String,
-    val url: String,
 ) {
     fun isCurrent(): Boolean = queue.epoch == epoch
 }

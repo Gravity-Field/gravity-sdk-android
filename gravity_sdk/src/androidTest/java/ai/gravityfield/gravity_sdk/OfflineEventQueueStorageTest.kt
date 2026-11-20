@@ -25,7 +25,7 @@ class OfflineEventQueueStorageTest {
                 assertEquals(body, FileEventQueueStore(file).read().single().body)
                 throw IOException("local fake offline transport")
             })
-            assertNull(offline.submit(body, "http://127.0.0.1/event", System.currentTimeMillis()))
+            assertNull(offline.submit(body, System.currentTimeMillis()))
             assertEquals(1, FileEventQueueStore(file).read().size)
             var delivered: String? = null
             val restarted = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
@@ -35,7 +35,7 @@ class OfflineEventQueueStorageTest {
             assertEquals(body, delivered)
             assertTrue(FileEventQueueStore(file).read().isEmpty())
             val clearing = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, { throw IOException("local fake offline") })
-            clearing.submit(body, "http://127.0.0.1/event", System.currentTimeMillis())
+            clearing.submit(body, System.currentTimeMillis())
             clearing.clear()
             assertTrue(FileEventQueueStore(file).read().isEmpty())
         } finally {

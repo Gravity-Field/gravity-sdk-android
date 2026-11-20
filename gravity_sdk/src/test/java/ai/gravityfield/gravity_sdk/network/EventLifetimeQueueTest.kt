@@ -69,7 +69,7 @@ class EventLifetimeQueueTest {
         suspend fun raise(queue: EventOutbox) {
             val owner = sessions.snapshot().eventIdentity!!
             assertNull(queue.submit("""{"user":{},"data":[{"eventTime":"original-time","flag":false}]}""",
-                "http://local.test/event", 1000L, owner = EventOwner(owner.token.await(), owner.process, owner.version)))
+                1000L, owner = EventOwner(owner.token.await(), owner.process, owner.version)))
         }
         suspend fun resolveDeviceUid() {
             sessions.execute(sessions.snapshot(), { it }) { User(uid = "device", ses = "session") }
