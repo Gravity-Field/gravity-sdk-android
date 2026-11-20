@@ -449,7 +449,13 @@ internal class GravityRepository(
         var reservation: EventReservation? = null
         try {
             if (!delivery.isCurrent()) return null
-            val originalUser = identity.storedUid?.await()?.let { User(uid = it) } ?: identity.knownUser ?: User()
+            // The session id is never stored. On a cold start the body names the stored uid and,
+            // when a session of that same uid is open in memory by now, its ses: a body that
+            // reaches the queue without it would make a replay open another session. A session of
+            // another uid (after a restore or a server-assigned uid) is never borrowed.
+            val originalUser = identity.storedUid?.await()?.let { uid ->
+                sessions.cachedUser().takeIf { it.uid == uid && !it.ses.isNullOrEmpty() } ?: User(uid = uid)
+            } ?: identity.knownUser ?: User()
             val originalBody = buildJsonObject {
                 put("sec", json.encodeToJsonElement(delivery.section))
                 put("device", json.encodeToJsonElement(device()))

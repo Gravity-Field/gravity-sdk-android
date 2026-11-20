@@ -24,6 +24,8 @@
 
 - Treat any HTTP 2xx answer to `/event` as a delivery, whatever its body and `Content-Type`: a body that is not readable JSON is one warning per launch (without the body), applies no user from it, returns no campaigns and is not sent again; an empty answer such as HTTP 204 is a delivery without a warning.
 
+- Keep the session of the stored user in an `/event` raised on a cold start: when a session of the same uid is already open by the time the event is written to the queue, the queued event carries its `ses`, so a replay after a failed online attempt does not open another session; a session of another uid is never taken, and the session id is still not stored on disk.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.
