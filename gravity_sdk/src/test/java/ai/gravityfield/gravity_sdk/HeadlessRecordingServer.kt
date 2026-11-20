@@ -16,6 +16,10 @@ internal class HeadlessRecordingServer(private val respond: (String, JSONObject)
 
     var observeRawBody: ((String) -> Unit)? = null
 
+    /** Extra response header lines (repeats allowed) and the response Content-Type. */
+    var responseHeaders: List<Pair<String, String>> = emptyList()
+    var contentType: String = "application/json"
+
     /** Request paths (with query) and raw request bodies, in arrival order. */
     val paths: List<String> get() = recordedPaths
     val bodies: List<String> get() = recordedBodies
@@ -72,7 +76,8 @@ internal class HeadlessRecordingServer(private val respond: (String, JSONObject)
             it.getOutputStream().apply {
                 write(
                     ("HTTP/1.1 $status Response\r\n" +
-                            "Content-Type: application/json\r\n" +
+                            "Content-Type: $contentType\r\n" +
+                            responseHeaders.joinToString("") { (name, value) -> "$name: $value\r\n" } +
                             "Content-Length: ${bytes.size}\r\n" +
                             "Connection: close\r\n\r\n").toByteArray()
                 )

@@ -532,7 +532,11 @@ internal class GravityRepository(
             header("Authorization", "Bearer $apiKey")
             setBody(TextContent(entry.body, ContentType.Application.Json))
         }
-        return EventDeliveryResponse(response.status.value, response.body<String>())
+        return EventDeliveryResponse(
+            response.status.value,
+            response.body<String>(),
+            response.headers.getAll(HttpHeaders.RetryAfter).orEmpty(),
+        )
     }
 
     private fun mixPageContextAttributes(pageContext: PageContext): PageContext {
