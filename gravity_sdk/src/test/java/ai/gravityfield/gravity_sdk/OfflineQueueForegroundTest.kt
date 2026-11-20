@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueForegroundTest {
-    @Test fun navigationResumesDoNotConsumeServerRetryBudgetButBackgroundReturnWakesIt() = runBlocking<Unit> {
+    @Test fun navigationKeepsThePauseAndBackgroundReturnEndsOnlyANetworkPause() = runBlocking<Unit> {
         val fixture = Fixture()
         try {
             var current = fixture.activity()
@@ -36,16 +36,28 @@ class OfflineQueueForegroundTest {
                 current = next
                 fixture.queue.flush(force = false)
             }
-            assertEquals("Navigation must not pierce the shared server pause", 1, fixture.hits.get())
+            assertEquals("Navigation must not pierce the network pause", 1, fixture.hits.get())
             assertEquals(1, fixture.sdk.getPendingDeliveries())
 
             current.pause().stop()
             current = fixture.activity()
             fixture.queue.flush(force = false)
-            assertEquals("A genuine zero-to-one started transition resumes delivery", 2, fixture.hits.get())
+            assertEquals("A genuine zero-to-one started transition ends a network pause", 2, fixture.hits.get())
             assertEquals(1, fixture.sdk.getPendingDeliveries())
             repeat(5) { current.pause().resume(); fixture.queue.flush(force = false) }
             assertEquals("Resuming the same started Activity does not signal foreground", 2, fixture.hits.get())
+
+            // The server answers now: its pause outlasts a return from the background (row 3).
+            fixture.status.set(503)
+            current.pause().stop()
+            current = fixture.activity()
+            fixture.queue.flush(force = false)
+            assertEquals(3, fixture.hits.get())
+            current.pause().stop()
+            current = fixture.activity()
+            fixture.queue.flush(force = false)
+            assertEquals("A background return does not end a server pause", 3, fixture.hits.get())
+            assertEquals(1, fixture.sdk.getPendingDeliveries())
             current.pause().stop()
         } finally { fixture.close() }
     }
@@ -69,9 +81,11 @@ class OfflineQueueForegroundTest {
         private val section = "foreground"
         private val controllers = mutableListOf<ActivityController<Activity>>()
         val hits = AtomicInteger()
+        // HTTP 499: a network failure, which the foreground ends; 503 gives a server pause.
+        val status = AtomicInteger(499)
         private val server = HeadlessRecordingServer { path, _ ->
             if (path == "/event") hits.incrementAndGet()
-            503 to "{}"
+            status.get() to "{}"
         }
         private val repo = GravityRepository.instance
         private val sessions = GravityRepository.sessionManager

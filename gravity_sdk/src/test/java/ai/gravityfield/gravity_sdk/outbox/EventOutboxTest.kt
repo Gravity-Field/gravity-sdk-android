@@ -111,7 +111,7 @@ class EventOutboxTest {
         assertTrue("Network failures do not rewrite server attempt counters", store.entries.all { it.attempts == 0 })
     }
 
-    @Test fun manyOnlineFailuresShareOneInitialPauseWithoutAdvancingTheDeferredSchedule() = runBlocking {
+    @Test fun manyOnlineFailuresShareOnePauseAndMoveTheServerLadderOnce() = runBlocking {
         var tick = 0L
         var sends = 0
         val queue = EventOutbox(Store(), { OfflineQueueSettings() }, {
@@ -120,19 +120,23 @@ class EventOutboxTest {
         repeat(50) { queue.submit(body, 1000L) }
         repeat(50) { queue.flush(force = false) }
         assertEquals(50, sends)
+        tick = 4999
+        queue.flush(force = false)
+        assertEquals(50, sends)
         tick = 5000
         queue.flush(force = false)
         assertEquals(51, sends)
-        tick = 9999
+        tick = 19999
         queue.flush(force = false)
-        assertEquals(51, sends)
-        tick = 10000
+        assertEquals("The running pause kept its step: the queued failure takes the second one", 51, sends)
+        tick = 20000
         queue.flush(force = false)
         assertEquals(52, sends)
     }
 
-    @Test fun networkRecoveryPiercesOnlyNetworkPauseAndForegroundPiercesServerPause() = runBlocking {
+    @Test fun networkRecoveryAndForegroundPierceOnlyTheNetworkPause() = runBlocking {
         for (serverFailure in listOf(false, true)) {
+            var tick = 0L
             var healthy = false
             var sends = 0
             val store = Store().apply { entries = listOf(QueuedEvent(body = body, createdAtMillis = 1000L)) }
@@ -140,14 +144,16 @@ class EventOutboxTest {
                 sends++
                 if (healthy) EventDeliveryResponse(204, "")
                 else if (serverFailure) EventDeliveryResponse(503, "") else throw IOException()
-            }, now = { 1000L }, retryClock = { 0L }, jitter = { 0.5 })
+            }, now = { 1000L }, retryClock = { tick }, jitter = { 0.5 })
             queue.flush(force = false)
             healthy = true
             queue.onRequestSucceeded()
             queue.flush(force = false)
+            queue.onForeground()
+            queue.flush(force = false)
             assertEquals(if (serverFailure) 1 else 2, sends)
             if (serverFailure) {
-                queue.onForeground()
+                tick = 5000 // Row 3: only the pause's own end lets the entry go.
                 queue.flush(force = false)
             }
             assertEquals(2, sends)
@@ -155,32 +161,32 @@ class EventOutboxTest {
         }
     }
 
-    @Test fun successAfterServerPauseExpiresResetsTheNextFailureToFiveSeconds() {
+    @Test fun deliveryAfterServerPauseResetsTheNextFailureToFiveSeconds() {
         var tick = 0L
-        val pause = EventRetryPause({ tick }, { 0.5 })
-        pause.failed(server = true)
+        val pause = EventQueuePause({ tick }, { 0.5 })
+        pause.server()
         tick = 4999
         pause.networkRecovered()
         assertEquals(1L, pause.remainingMillis())
         tick = 5000
-        pause.networkRecovered()
         assertEquals(0L, pause.remainingMillis())
-        pause.failed(server = true)
+        pause.delivered()
+        pause.server()
         assertEquals(5000L, pause.remainingMillis())
     }
 
     @Test fun flutterBackoffJitterBoundsAndRecoveryResetAreDeterministic() {
         for ((random, expected) in listOf(0.0 to 4000L, 0.5 to 5000L, 0.999999 to 6000L)) {
-            val pause = EventRetryPause({ 0L }, { random })
-            pause.failed(server = false)
+            val pause = EventQueuePause({ 0L }, { random })
+            pause.network()
             assertEquals(expected, pause.remainingMillis())
             pause.networkRecovered()
             assertEquals(0, pause.remainingMillis())
-            pause.failed(server = true)
+            pause.server()
             assertEquals(expected, pause.remainingMillis())
             pause.networkRecovered()
-            assertEquals(expected, pause.remainingMillis())
-            pause.foregroundOrSettingsChanged()
+            assertEquals("Recovery does not end a server pause", expected, pause.remainingMillis())
+            assertTrue(pause.liftForFlush())
             assertEquals(0, pause.remainingMillis())
         }
     }
@@ -201,7 +207,7 @@ class EventOutboxTest {
             assertEquals(2, sends)
             assertEquals(0, queue.pendingCount())
         }
-        for (status in listOf(400, 401, 403, 404, 410, 600)) {
+        for (status in listOf(400, 410, 413, 422)) {
             var sends = 0
             val failures = mutableListOf<QueueReport>()
             val queue = EventOutbox(Store(), { OfflineQueueSettings() }, { sends++; EventDeliveryResponse(status, "private error") },
@@ -210,35 +216,53 @@ class EventOutboxTest {
             queue.flush()
             assertEquals(1, sends)
             assertEquals(0, queue.pendingCount())
-            assertEquals(QueueReport.Dropped(DropReason.REJECTED, 1, status), failures.single())
+            val dropped = failures.single() as QueueReport.Dropped
+            assertEquals(Triple(DropReason.REJECTED, 1, status), Triple(dropped.reason, dropped.count, dropped.status))
             assertFalse(failures.single().toString().contains("private error"))
+        }
+        // Configuration statuses and an unexpected status keep the entry: it is the setup or the
+        // device that failed, not this event (401/403/404 get their own pause with the next rule).
+        for (status in listOf(401, 403, 404, 600)) {
+            val failures = mutableListOf<QueueReport>()
+            val queue = EventOutbox(Store(), { OfflineQueueSettings() }, { EventDeliveryResponse(status, "private error") },
+                onReport = { failures += it })
+            assertNull(queue.submit(body, System.currentTimeMillis()))
+            assertEquals(1, queue.pendingCount())
+            assertTrue(failures.none { it is QueueReport.Dropped })
+            assertFalse(failures.toString().contains("private error"))
         }
     }
 
-    @Test fun serverFailureBudgetCountsOnlyDeferredHttpFailuresAndSurvivesRestart() = runBlocking {
+    @Test fun serverFailureBudgetCountsServerFailuresOnlyAndSurvivesRestart() = runBlocking {
         for (status in listOf(408, 429, 500, 503, 599)) {
             val file = File(temporary.root, "budget-$status.json")
             var networkFailure = false
             var sends = 0
+            var now = 1000L
             fun queue() = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
                 sends++
                 if (networkFailure) throw IOException("offline")
                 EventDeliveryResponse(status, "")
-            }, now = { 1000L })
+            }, now = { now })
             queue().submit(body, 1000L)
-            assertEquals("The online failure is outside the queue retry budget", 0,
+            assertEquals("The online failure is the first attempt (decision 8)", 1,
                 FileEventQueueStore(file).read().single().attempts)
-            for (count in 1..4) {
+            assertEquals(1000L, FileEventQueueStore(file).read().single().firstServerFailureAtMillis)
+            for (count in 2..10) {
                 queue().flush()
                 assertEquals(count, FileEventQueueStore(file).read().single().attempts)
                 networkFailure = true
-                repeat(6) { queue().flush() }
+                repeat(3) { queue().flush() }
                 assertEquals("Network failures neither increment nor reset server failures", count,
                     FileEventQueueStore(file).read().single().attempts)
                 networkFailure = false
             }
+            now = 1000L + 86_399_999L
             queue().flush()
-            assertTrue("The fifth deferred server failure removes the entry", FileEventQueueStore(file).read().isEmpty())
+            assertEquals("Ten attempts within 24 h keep the entry", 11, FileEventQueueStore(file).read().single().attempts)
+            now = 1000L + 86_400_000L
+            queue().flush()
+            assertTrue("Ten attempts and 24 h remove the entry", FileEventQueueStore(file).read().isEmpty())
             val before = sends
             queue().flush()
             assertEquals(before, sends)
@@ -246,15 +270,16 @@ class EventOutboxTest {
     }
 
     @Test fun exhaustedServerBudgetDoesNotBlockTheFollowingEvent() = runBlocking {
+        val day = 86_400_000L
         val store = Store().apply { entries = listOf(
-            QueuedEvent(body = "exhausted", createdAtMillis = 1000L, attempts = 4),
-            QueuedEvent(body = "following", createdAtMillis = 1000L),
+            QueuedEvent(body = "exhausted", createdAtMillis = day, attempts = 9, firstServerFailureAtMillis = 0L),
+            QueuedEvent(body = "following", createdAtMillis = day),
         ) }
         val seen = mutableListOf<String>()
         val queue = EventOutbox(store, { OfflineQueueSettings() }, {
             seen += it.body
             EventDeliveryResponse(if (it.body == "exhausted") 503 else 204, "")
-        }, now = { 1000L })
+        }, now = { day + 1 })
         queue.flush()
         assertEquals(listOf("exhausted", "following"), seen)
         assertEquals(0, queue.pendingCount())

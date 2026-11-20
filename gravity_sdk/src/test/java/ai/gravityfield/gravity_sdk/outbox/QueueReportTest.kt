@@ -120,7 +120,7 @@ class QueueReportTest {
         assertEquals(listOf(QueueReport.Dropped(DropReason.REJECTED, 1, 400)), reports)
     }
 
-    @Test fun onlineRejectionIsADropSummaryAndOnlineServerFailureIsNotReportedYet() = runBlocking {
+    @Test fun onlineRejectionIsADropSummaryAndOnlineServerFailureIsOneIncident() = runBlocking {
         val reports = mutableListOf<QueueReport>()
         var answer = 400
         val q = EventOutbox(MemoryEventQueueStore(), { OfflineQueueSettings() }, { status(answer) },
@@ -129,7 +129,9 @@ class QueueReportTest {
         assertEquals(listOf<QueueReport>(QueueReport.Dropped(DropReason.REJECTED, 1, 400)), reports)
         answer = 503
         q.submit("{}", 1_000L)
-        assertEquals("No report on entering the queue", 1, reports.size)
+        q.submit("{}", 1_000L)
+        assertEquals("One warning per incident, nothing for entering the queue",
+            listOf(QueueReport.Dropped(DropReason.REJECTED, 1, 400), QueueReport.ServerIncident(503, null)), reports)
     }
 
     @Test fun networkIsSilentTlsIsOneKindAndLocalNamesItsType() = runBlocking {

@@ -20,9 +20,22 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
 /**
  * Deferred delivery preserves stored bodies; same-owner anonymous replay may establish a session, never campaigns.
  *
+ * Retry rule A ([classifyEventDelivery] decides the kind):
+ * - a network failure pauses the queue ([EventQueuePause.network]) and is not counted;
+ * - a server failure or a local exception counts an attempt of the entry and pauses the queue
+ *   ([EventQueuePause.server]). The entry is dropped only once it has [MAX_SERVER_ATTEMPTS]
+ *   attempts and its first one is [SERVER_BUDGET_MILLIS] old;
+ * - a refused event (other 4xx) is dropped alone, and the queue goes on.
+ * Only a pause's own end, a host flush or, for a network pause, a successful request or the
+ * return to the foreground let the queue send again. An online send is one attempt: a server
+ * failure is the entry's first attempt and its first server failure time (decision 8), and the
+ * queue is not drained right after it.
+ *
  * [onReport] receives the queue's diagnostics ([QueueReport]); an exception it throws is ignored.
  * A failed delivery is not reported on its own: drops go out as one summary per reason and status
- * for each pass (and for each online send), and a network failure is never reported.
+ * for each pass (and for each online send), and a network failure is never reported. An online
+ * server failure opens an incident with one [QueueReport.ServerIncident]; the incident ends with
+ * the next delivery from the queue.
  */
 internal class EventOutbox(
     private val store: EventQueueStore,
@@ -37,7 +50,11 @@ internal class EventOutbox(
     jitter: () -> Double = { kotlin.random.Random.nextDouble() },
 ) {
     companion object {
-        private const val MAX_SERVER_ATTEMPTS = 5
+        /** Attempts an entry must have had before the retry budget can drop it. */
+        internal const val MAX_SERVER_ATTEMPTS = 10
+
+        /** How old the entry's first server failure must be before the retry budget can drop it. */
+        internal const val SERVER_BUDGET_MILLIS = 86_400_000L
 
         /**
          * 2026-01-01T00:00:00Z. A wall clock before it is taken as not set yet (a device that has
@@ -48,7 +65,9 @@ internal class EventOutbox(
         @Synchronized fun open(key: String, create: () -> EventOutbox): EventOutbox = outboxes.getOrPut(key, create)
     }
 
-    private val retryPause = EventRetryPause(retryClock, jitter)
+    private val pause = EventQueuePause(retryClock, jitter)
+    // An online server failure has been reported and no delivery has followed it; guarded by [state].
+    private var serverIncidentReported = false
     private val state = Mutex()
     private val drain = Mutex()
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
@@ -70,10 +89,18 @@ internal class EventOutbox(
     // Send drops belong to the pass or online send that made them (a local DropSummary).
     private val pruneDrops = DropSummary()
 
+    internal suspend fun pauseKind(): PauseKind? = state.withLock { pause.kind }
+    internal suspend fun pauseRemainingMillis(): Long = state.withLock { pause.remainingMillis() }
     fun wake() { wakeups.trySend(Unit) }
-    fun onRequestSucceeded() { retryPause.networkRecovered(); wake() }
-    fun onForeground() { retryPause.foregroundOrSettingsChanged(); wake() }
-    fun onSettingsChanged() { retryPause.foregroundOrSettingsChanged(); wake() }
+
+    /** A Gravity API request succeeded: the network is back. A server pause stays (row 3). */
+    fun onRequestSucceeded() { pause.networkRecovered(); wake() }
+
+    /** The app came back to the foreground: ends a network pause only (row 3). */
+    fun onForeground() { pause.networkRecovered(); wake() }
+
+    /** Settings changed (enabled, limits): the queue looks again; no pause ends. */
+    fun onSettingsChanged() { wake() }
 
     fun start(scope: CoroutineScope): Job = scope.launch(dispatcher) {
         while (isActive) {
@@ -82,7 +109,7 @@ internal class EventOutbox(
                 if (!settings().enabled) null
                 else if (storageFailures > 0 && storageRetryAt > now()) storageRetryAt - now()
                 else if (!loaded || dirty || staged.isNotEmpty()) 1000L
-                else if (entries.any { it.id !in fresh }) retryPause.remainingMillis().coerceAtLeast(1L)
+                else if (entries.any { it.id !in fresh }) pause.remainingMillis().coerceAtLeast(1L)
                 else null
             }
             if (wait == null) wakeups.receive() else withTimeoutOrNull(wait) { wakeups.receive() }
@@ -187,11 +214,13 @@ internal class EventOutbox(
         } finally { release(reservation) }
     }
 
-    /** force bypasses backoff for a host's explicit flush, never the enabled setting. */
+    /**
+     * force is a host's explicit flush: it ends a network or server pause (their ladders keep
+     * their step), never the enabled setting.
+     */
     suspend fun flush(force: Boolean = true) = withContext(dispatcher) {
         drain.withLock {
-            if (force) state.withLock { retryPause.reset() }
-            drainLocked(force)
+            if (!force || state.withLock { pause.liftForFlush() }) drainLocked(force)
         }
         Unit
     }
@@ -209,7 +238,8 @@ internal class EventOutbox(
     suspend fun clear() = withContext(dispatcher) {
         state.withLock {
             generation++
-            retryPause.reset()
+            // A server pause is the server's request, not data: it stays (row 13).
+            pause.liftClientPauses()
             entries = emptyList()
             staged = emptyList()
             fresh.clear()
@@ -268,7 +298,7 @@ internal class EventOutbox(
                 val lease = state.withLock {
                     if (!force && storageFailures > 0 && storageRetryAt > now()) return@withLock null
                     if (!persistSafely()) return@withLock null
-                    if (retryPause.remainingMillis() > 0) return@withLock null
+                    if (pause.remainingMillis() > 0) return@withLock null
                     val head = entries.firstOrNull { it.id !in fresh }
                         ?: return@withLock null
                     head to generation
@@ -280,65 +310,96 @@ internal class EventOutbox(
         } finally { reportDrops(passDrops) }
     }
 
+    /**
+     * One send of [entry], deferred (from the queue) or online. Returns the 2xx body, and whether
+     * the pass stops: it goes on after a delivery, a refused event and a drop by the retry budget.
+     */
     private suspend fun attempt(entry: QueuedEvent, owner: Long, drops: DropSummary, deferred: Boolean = false): AttemptResult {
         if (state.withLock { generation != owner || entries.none { it.id == entry.id } }) return AttemptResult(stop = true)
         var response: EventDeliveryResponse? = null
-        var failure: Exception? = null
+        var error: Exception? = null
         try {
             response = if (deferred) replay(entry) { proposed -> resolveBody(entry.id, proposed, owner)?.entry } else send(entry)
-        } catch (error: CancellationException) {
-            withContext(NonCancellable + dispatcher) { state.withLock { retry(entry, owner, drops, pause = deferred) } }
-            throw error
-        } catch (error: Exception) {
-            failure = error
+        } catch (cancelled: CancellationException) {
+            // The answer is unknown: wait like for the network, count nothing.
+            if (deferred) withContext(NonCancellable + dispatcher) { state.withLock { if (generation == owner) pause.network() } }
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure
         }
-        val retryable = response?.let { it.status == 408 || it.status == 429 || it.status in 500..599 }
-            ?: (failure !is IllegalArgumentException && failure !is java.net.URISyntaxException)
-        val succeeded = response != null && response.status in 200..299
+        // Row 17: nothing went on the wire (the anonymous event's session could not be prepared).
+        val notSent = response == null && error == null
+        val failure = if (notSent) null else classifyEventDelivery(response, error, now())
         // Server failures are not reported one by one (row 3); a drop goes into the summary.
-        if (failure != null) classifyEventDelivery(null, failure, now())?.let {
-            if (it.tls) report(QueueReport.Tls)
-            else if (it.kind == EventFailureKind.LOCAL) report(QueueReport.LocalFailure(failureDescription(null, failure)))
-        }
-        var exhausted = false
-        val current = state.withLock {
-            if (generation != owner || entries.none { it.id == entry.id }) return@withLock false
-            if (!succeeded && retryable) {
-                if (!deferred) retryPause.deferOnlineFailure(server = response != null)
-                exhausted = retry(entry, owner, drops, countServerFailure = deferred && response != null, pause = deferred,
-                    failure = failureDescription(response, failure))
+        if (failure?.tls == true) report(QueueReport.Tls)
+        if (failure?.kind == EventFailureKind.LOCAL) report(QueueReport.LocalFailure(failureDescription(response, error)))
+        var incident: QueueReport? = null
+        val result = state.withLock {
+            if (generation != owner || entries.none { it.id == entry.id }) return@withLock AttemptResult(stop = true)
+            when {
+                notSent || failure?.kind == EventFailureKind.NETWORK -> {
+                    // Online callers share one pause: no replay storm, no step per caller.
+                    if (deferred || pause.kind == null) pause.network()
+                    AttemptResult(stop = true)
+                }
+                failure == null -> {
+                    if (deferred) { pause.delivered(); serverIncidentReported = false }
+                    remove(entry.id)
+                    AttemptResult(response?.body)
+                }
+                failure.kind == EventFailureKind.REJECTED -> {
+                    drops.add(DropReason.REJECTED, status = failure.status)
+                    remove(entry.id)
+                    AttemptResult()
+                }
+                // SERVER and LOCAL; RETRY_AFTER and CONFIGURATION get their own pauses with the next rule.
+                else -> {
+                    if (countFailure(entry.id, drops, failureDescription(response, error))) return@withLock AttemptResult()
+                    // A running server pause keeps its step and end; a longer pause of another kind stays.
+                    pause.server()
+                    if (!deferred && failure.kind != EventFailureKind.LOCAL && !serverIncidentReported &&
+                        pause.kind == PauseKind.SERVER) {
+                        serverIncidentReported = true
+                        incident = QueueReport.ServerIncident(failure.status, null)
+                    }
+                    AttemptResult(stop = true)
+                }
             }
-            else {
-                if (response != null && !succeeded) drops.add(DropReason.REJECTED, status = response.status)
-                if (succeeded && deferred) retryPause.reset()
-                entries = entries.filterNot { it.id == entry.id }
-                // After a 2xx the server has the event: a failed removal may resend it (row 21).
-                markDirty(StorageOperation.DELETE)
-                persistSafely()
-            }
-            true
         }
-        return if (!current) AttemptResult(stop = true)
-            else AttemptResult(response?.body?.takeIf { succeeded }, stop = !succeeded && retryable && !exhausted)
+        incident?.let(::report)
+        return result
     }
 
-    /** The budget covers deferred HTTP server failures, never online or network failures. */
-    private fun retry(
-        entry: QueuedEvent, owner: Long, drops: DropSummary, countServerFailure: Boolean = false, pause: Boolean = false, failure: String? = null,
-    ): Boolean {
-        if (generation != owner) return false
-        val current = entries.firstOrNull { it.id == entry.id } ?: return false
-        val attempts = if (countServerFailure && current.attempts < Int.MAX_VALUE) current.attempts + 1 else current.attempts
-        val exhausted = countServerFailure && attempts >= MAX_SERVER_ATTEMPTS
-        if (exhausted) drops.add(DropReason.RETRY_BUDGET, error = failure)
-        if (exhausted || countServerFailure) {
-            entries = if (exhausted) entries.filterNot { it.id == entry.id }
-            else entries.map { if (it.id == entry.id) current.copy(attempts = attempts) else it }
-            markDirty(if (exhausted) StorageOperation.DELETE else StorageOperation.WRITE)
-            persistSafely()
+    private fun remove(id: String) {
+        entries = entries.filterNot { it.id == id }
+        // After a 2xx the server has the event: a failed removal may resend it (row 21).
+        markDirty(StorageOperation.DELETE)
+        persistSafely()
+    }
+
+    /**
+     * Counts a server failure or local exception against the stored entry [id] (the stored
+     * version: the send may have rewritten its body): one more attempt, and its first failure
+     * time when it has none. A first failure in the future is taken as now once the clock is set
+     * (the clock moved back), so the budget never waits for a time that has not come. Returns
+     * true when that spends the budget and the entry was dropped into [drops].
+     */
+    private fun countFailure(id: String, drops: DropSummary, description: String): Boolean {
+        val current = entries.firstOrNull { it.id == id } ?: return false
+        val currentTime = now()
+        val first = current.firstServerFailureAtMillis
+            ?.let { if (it > currentTime && currentTime >= MIN_PLAUSIBLE_WALL_CLOCK) currentTime else it }
+            ?: currentTime
+        val attempts = if (current.attempts < Int.MAX_VALUE) current.attempts + 1 else current.attempts
+        if (attempts >= MAX_SERVER_ATTEMPTS && currentTime - first >= SERVER_BUDGET_MILLIS) {
+            drops.add(DropReason.RETRY_BUDGET, error = description)
+            remove(id)
+            return true
         }
-        if (pause && !exhausted) retryPause.failed(server = countServerFailure)
-        return exhausted
+        entries = entries.map { if (it.id == id) current.copy(attempts = attempts, firstServerFailureAtMillis = first) else it }
+        markDirty(StorageOperation.WRITE)
+        persistSafely()
+        return false
     }
 
     /**

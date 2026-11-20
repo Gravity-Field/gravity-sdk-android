@@ -277,16 +277,13 @@ class SentryReportRulesWireTest {
             assertEquals("sendContentEngagement tracking URL 500: $engagement", 1, engagement.size)
 
             eventStatus = 500
-            // At most one report: queued failures are no longer reported one by one, and the online
-            // server incident report comes with the retry rule, which makes this == 1 with level
-            // warning (preflight P4).
-            reportToLoopback()
-            // The previous scenario has settled; one sentinel per limiter, so it is not sent here.
-            val before = reports().count { it.getString("message") != SENTINEL }
-            assertNull(sdk.triggerEventNoShow(listOf(CustomEvent("t", "T")), page))
-            withTimeout(10_000) { while (api.paths.none { it == "/event" }) delay(10) }
-            val event = settledReports().drop(before)
-            assertTrue("triggerEventNoShow /event 500: $event", event.size <= 1)
+            // The queue's server incident is the one report: neither the HTTP layer nor the
+            // repository reports the same failure (preflight P4).
+            val event = countFor("[EventQueue] Event delivery failed: HTTP 500") {
+                assertNull(sdk.triggerEventNoShow(listOf(CustomEvent("t", "T")), page))
+            }
+            assertEquals("triggerEventNoShow /event 500: $event", 1, event.size)
+            assertEquals("warning", event.single().getString("level"))
         } finally {
             Logger.errorReportingEnabled = false
             // Process-wide: other suites rely on the default.

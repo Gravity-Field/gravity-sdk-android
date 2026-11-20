@@ -14,6 +14,8 @@
 
 - Keep the readable `/event` queue entries when others are damaged: a damaged entry or file is skipped and reported once per launch with the number of lost entries, entries written by a newer SDK stay on disk without a report until `clearQueue` removes them, an entry created in the future counts as created now, and a failed removal after a successful delivery is one warning per launch and may resend the event after a restart.
 
+- Separate network and server pauses of the `/event` queue: a network failure (or HTTP 499) waits 5 s, 15 s, 45 s, 2 min, 5 min, then 15 min without counting an attempt, and ends when a Gravity API request succeeds or the app returns to the foreground; HTTP 408, 429 and 5xx or a local exception wait 5 s up to 30 min, are not cut short by those signals, and drop an entry only after 10 attempts and 24 hours since its first server failure (an invalid `proxyUrl` keeps the queue); an online `/event` with a server error is sent once, queued as its first attempt without an immediate retry, and reported as one warning per incident.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.
