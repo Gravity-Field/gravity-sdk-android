@@ -38,6 +38,12 @@ internal class EventOutbox(
 ) {
     companion object {
         private const val MAX_SERVER_ATTEMPTS = 5
+
+        /**
+         * 2026-01-01T00:00:00Z. A wall clock before it is taken as not set yet (a device that has
+         * not synced its time): creation times are not clamped to it, so entries keep theirs.
+         */
+        internal const val MIN_PLAUSIBLE_WALL_CLOCK = 1_767_225_600_000L
         private val outboxes = mutableMapOf<String, EventOutbox>()
         @Synchronized fun open(key: String, create: () -> EventOutbox): EventOutbox = outboxes.getOrPut(key, create)
     }
@@ -51,6 +57,11 @@ internal class EventOutbox(
     private val fresh = mutableSetOf<String>()
     private var loaded = false
     private var dirty = false
+    // What the unsaved state does to the disk: a removal only (DELETE) or anything else (WRITE).
+    // Reported as the failed step; null once the state is saved.
+    private var unsavedOperation: StorageOperation? = null
+    // The storage failure already reported since the last successful write.
+    private var reportedStorageFailure: StorageOperation? = null
     @Volatile private var generation = 0L
     val epoch: Long get() = generation
     private var storageFailures = 0
@@ -148,12 +159,12 @@ internal class EventOutbox(
             }
             if (updated != current) {
                 entries = entries.map { if (it.id == updated.id) updated else it }
-                dirty = true
+                markDirty(StorageOperation.WRITE)
             }
             if (!persistSafely()) {
                 // Binding is not accepted in memory until its exact body is durable.
                 entries = entries.map { if (it.id == id) current else it }
-                dirty = true
+                markDirty(StorageOperation.WRITE)
                 null
             } else entries.firstOrNull { it.id == id }?.let {
                 ResolvedEvent(it, live || known || (matches && !it.finalAnonymous))
@@ -203,12 +214,10 @@ internal class EventOutbox(
             staged = emptyList()
             fresh.clear()
             loaded = true
-            dirty = true
+            markDirty(StorageOperation.WRITE)
             try {
-                store.write(emptyList())
-                dirty = false
-                storageFailures = 0
-                storageRetryAt = 0
+                store.clear() // Entries kept for a newer schema go too (row 13).
+                saved()
             } catch (error: Exception) {
                 storageFailed(error)
                 throw error
@@ -303,7 +312,8 @@ internal class EventOutbox(
                 if (response != null && !succeeded) drops.add(DropReason.REJECTED, status = response.status)
                 if (succeeded && deferred) retryPause.reset()
                 entries = entries.filterNot { it.id == entry.id }
-                dirty = true
+                // After a 2xx the server has the event: a failed removal may resend it (row 21).
+                markDirty(StorageOperation.DELETE)
                 persistSafely()
             }
             true
@@ -324,52 +334,85 @@ internal class EventOutbox(
         if (exhausted || countServerFailure) {
             entries = if (exhausted) entries.filterNot { it.id == entry.id }
             else entries.map { if (it.id == entry.id) current.copy(attempts = attempts) else it }
-            dirty = true
+            markDirty(if (exhausted) StorageOperation.DELETE else StorageOperation.WRITE)
             persistSafely()
         }
         if (pause && !exhausted) retryPause.failed(server = countServerFailure)
         return exhausted
     }
 
-    /** Leaves desired mutations in memory on write failure and never sends until they are durable. */
+    /**
+     * Leaves desired mutations in memory on write failure and never sends until they are durable.
+     * A failure is reported as [unsavedOperation]: DELETE only when the unsaved state just removes
+     * entries, WRITE as soon as it adds or changes one; the same step is reported once until a write
+     * succeeds.
+     *
+     * The first call reads the store: damaged entries are reported once, as one [QueueReport.Unreadable]
+     * with their count, and the rewrite drops them from disk, so the next launch does not report them
+     * again. Entries of a newer schema alone are not a loss and are not reported (row 22). An entry
+     * created in the future is treated as created now, on disk too, so it expires [OfflineQueueSettings.maxAgeMillis]
+     * after it was first seen (row 23).
+     */
     private fun persistSafely(): Boolean = try {
         if (!loaded) {
-            entries = try { store.read() } catch (_: CorruptEventQueue) {
-                // Decode corruption is terminal for these bytes; report once and start fresh.
-                report(QueueReport.Unreadable(lost = 1, futureVersion = 0))
-                dirty = true
-                emptyList()
-            }
+            entries = store.read()
             loaded = true
+            store.takeReadIssues()?.takeIf { it.lost > 0 }?.let {
+                report(QueueReport.Unreadable(it.lost, it.futureVersion))
+                markDirty(StorageOperation.WRITE)
+            }
         }
         if (staged.isNotEmpty()) {
             entries = entries + staged
             staged = emptyList()
-            dirty = true
+            markDirty(StorageOperation.WRITE)
         }
         val configuration = settings()
         val currentTime = now()
+        // A clock not set yet is no time to stamp: entries keep theirs until it is synced.
+        if (currentTime >= MIN_PLAUSIBLE_WALL_CLOCK && entries.any { it.createdAtMillis > currentTime }) {
+            entries = entries.map { if (it.createdAtMillis > currentTime) it.copy(createdAtMillis = currentTime) else it }
+            markDirty(StorageOperation.WRITE)
+        }
         val valid = entries.filter {
-            it.createdAtMillis >= 0 && (currentTime < it.createdAtMillis || currentTime - it.createdAtMillis < configuration.maxAgeMillis)
+            it.createdAtMillis >= 0 && currentTime - it.createdAtMillis < configuration.maxAgeMillis
         }.sortedBy { it.createdAtMillis }
         pruneDrops.add(DropReason.EXPIRED, entries.size - valid.size)
         val next = valid.takeLast(configuration.maxEntries)
         pruneDrops.add(DropReason.OVERFLOW, valid.size - next.size)
-        if (next != entries) { entries = next; dirty = true }
-        if (dirty) { store.write(entries); dirty = false }
-        storageFailures = 0
-        storageRetryAt = 0
+        // Expiry and overflow only remove entries.
+        if (next != entries) { entries = next; markDirty(StorageOperation.DELETE) }
+        if (dirty) store.write(entries)
+        saved()
         true
     } catch (error: Exception) {
         storageFailed(error)
         false
     }
 
+    /** Records an unsaved change; a WRITE is never lowered back to a DELETE before it is saved. */
+    private fun markDirty(operation: StorageOperation) {
+        dirty = true
+        if (unsavedOperation != StorageOperation.WRITE) unsavedOperation = operation
+    }
+
+    private fun saved() {
+        dirty = false
+        unsavedOperation = null
+        reportedStorageFailure = null
+        storageFailures = 0
+        storageRetryAt = 0
+    }
+
     private fun storageFailed(error: Exception) {
         storageFailures = (storageFailures + 1).coerceAtMost(30)
         storageRetryAt = now() + backoff(storageFailures)
+        // A read failure leaves nothing unsaved: reported as WRITE, the queue cannot be used.
+        val operation = unsavedOperation ?: StorageOperation.WRITE
+        if (operation == reportedStorageFailure) return
+        reportedStorageFailure = operation
         // A disk failure, even an IOException: reported, never taken for a network failure.
-        report(QueueReport.StorageFailure(StorageOperation.WRITE, failureDescription(null, error)))
+        report(QueueReport.StorageFailure(operation, failureDescription(null, error)))
     }
 
     /** Sends the shared prune summaries, then [own] (one pass's or one online send's); safe after cancellation. */

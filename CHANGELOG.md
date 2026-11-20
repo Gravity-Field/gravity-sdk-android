@@ -12,6 +12,8 @@
 
 - Stop sending a diagnostic report for each failed or queued `/event` delivery: dropped queue entries (expired, over the limit, out of retries or rejected with HTTP 4xx) are reported as one summary per delivery pass with the count, and a queue storage failure, a local send failure or an unexpected status is reported once per launch, also when the queue is disabled.
 
+- Keep the readable `/event` queue entries when others are damaged: a damaged entry or file is skipped and reported once per launch with the number of lost entries, entries written by a newer SDK stay on disk without a report until `clearQueue` removes them, an entry created in the future counts as created now, and a failed removal after a successful delivery is one warning per launch and may resend the event after a restart.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.

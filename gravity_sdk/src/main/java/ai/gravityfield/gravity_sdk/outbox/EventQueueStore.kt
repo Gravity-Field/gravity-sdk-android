@@ -7,6 +7,13 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 
 internal const val QUEUED_EVENT_SCHEMA = 1
 
@@ -29,12 +36,22 @@ internal data class QueuedEvent(
     val v: Int = QUEUED_EVENT_SCHEMA,
 )
 
-internal class CorruptEventQueue : Exception("Unreadable event queue data")
-
 internal interface EventQueueStore {
     fun read(): List<QueuedEvent>
     fun write(entries: List<QueuedEvent>)
+
+    /** Removes everything stored, entries kept for a newer schema included (`clearQueue`). */
+    fun clear() = write(emptyList())
+
+    /** What the last [read] could not use, or null when nothing; taking empties it. */
+    fun takeReadIssues(): StoreReadIssues? = null
 }
+
+/**
+ * [lost] stored entries could not be decoded and are gone with the next write; [futureVersion]
+ * entries belong to a newer schema and stay on disk for the SDK version that wrote them.
+ */
+internal data class StoreReadIssues(val lost: Int, val futureVersion: Int)
 
 /** Only the outbox IO dispatcher accesses this SDK-private, no-backup file. */
 internal class FileEventQueueStore(
@@ -45,7 +62,19 @@ internal class FileEventQueueStore(
     private val file by lazy(fileProvider)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    /** Entries of a newer schema, kept as read and written back by every [write] but [clear]. */
+    private var preserved = emptyList<JsonElement>()
+    private var lost = 0
+    private var futureVersion = 0
+
+    /**
+     * Decodes entry by entry: a damaged entry is skipped and counted as lost, an entry of a
+     * newer schema is kept aside (see [preserved]), and a file that is not a JSON array counts
+     * as one lost entry and is replaced by the next [write].
+     */
     override fun read(): List<QueuedEvent> {
+        lost = 0
+        futureVersion = 0
         // Old API-key/section namespaces cannot be replayed by this instance. Retain
         // recent files for configuration switches, but delete them after delivery TTL.
         runCatching {
@@ -59,21 +88,56 @@ internal class FileEventQueueStore(
         // Only the atomically committed file is authoritative after a process restart.
         val abandoned = File(file.path + ".tmp")
         if (abandoned.exists()) check(abandoned.delete()) { "Cannot remove interrupted event queue write" }
-        if (!file.exists()) return emptyList()
+        if (!file.exists()) { preserved = emptyList(); return emptyList() }
         val text = file.readText() // Read failures are not evidence of corrupt data.
-        return try { json.decodeFromString(text) }
-        catch (_: SerializationException) { throw CorruptEventQueue() }
+        val array = try { json.parseToJsonElement(text) as? JsonArray } catch (_: SerializationException) { null }
+        if (array == null) {
+            preserved = emptyList()
+            lost = 1
+            return emptyList()
+        }
+        val future = mutableListOf<JsonElement>()
+        val entries = array.mapNotNull { element ->
+            if (element.isFutureSchema()) { future += element; return@mapNotNull null }
+            try { json.decodeFromJsonElement<QueuedEvent>(element) }
+            catch (_: SerializationException) { lost++; null }
+            catch (_: IllegalArgumentException) { lost++; null }
+        }
+        preserved = future
+        futureVersion = future.size
+        return entries
     }
 
     override fun write(entries: List<QueuedEvent>) {
+        val text = if (preserved.isEmpty()) json.encodeToString(entries)
+            else JsonArray(entries.map { json.encodeToJsonElement(it) } + preserved).toString()
+        commit(text)
+    }
+
+    override fun clear() {
+        commit(json.encodeToString(emptyList<QueuedEvent>()))
+        preserved = emptyList()
+    }
+
+    override fun takeReadIssues(): StoreReadIssues? {
+        val issues = StoreReadIssues(lost, futureVersion).takeIf { it.lost > 0 || it.futureVersion > 0 }
+        lost = 0
+        futureVersion = 0
+        return issues
+    }
+
+    private fun commit(text: String) {
         file.parentFile?.mkdirs()
         val temporary = File(file.path + ".tmp")
         FileOutputStream(temporary).use { stream ->
-            stream.write(json.encodeToString(entries).toByteArray(Charsets.UTF_8))
+            stream.write(text.toByteArray(Charsets.UTF_8))
             stream.fd.sync()
         }
         check(temporary.renameTo(file)) { "Cannot commit event queue" }
     }
+
+    private fun JsonElement.isFutureSchema(): Boolean =
+        ((this as? JsonObject)?.get("v") as? JsonPrimitive)?.intOrNull?.let { it > QUEUED_EVENT_SCHEMA } == true
 }
 
 internal fun QueuedEvent.hasUserIdentity(): Boolean = runCatching {
