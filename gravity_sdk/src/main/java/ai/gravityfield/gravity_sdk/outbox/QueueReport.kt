@@ -35,8 +35,15 @@ internal sealed class QueueReport {
     /** The server could not serve an event; [retryAfterMillis] when it asked to wait. */
     data class ServerIncident(val status: Int?, val retryAfterMillis: Long?) : QueueReport()
 
-    /** The server refused the SDK's configuration (401, 403, 404, 407, 3xx). */
+    /** The server refused the SDK's configuration (401, 403, 404, 407, 3xx) and the queue paused. */
     data class ConfigurationPause(val status: Int) : QueueReport()
+
+    /**
+     * The server refused the SDK's configuration for an event sent without the queue (queue
+     * disabled, entry not durable): nothing is paused. Shares the once-per-launch flag with
+     * [ConfigurationPause].
+     */
+    data class ConfigurationRefused(val status: Int) : QueueReport()
 
     /** A send failed on the device; [type] is the exception class name. */
     data class LocalFailure(val type: String) : QueueReport()

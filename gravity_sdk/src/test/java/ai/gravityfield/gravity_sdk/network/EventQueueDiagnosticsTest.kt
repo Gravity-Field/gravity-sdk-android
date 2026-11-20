@@ -90,6 +90,7 @@ class EventQueueDiagnosticsTest {
                 Triple(QueueReport.ServerIncident(503, null), "[EventQueue] Event delivery failed: HTTP 503", "warning") to emptyMap(),
                 Triple(QueueReport.ServerIncident(429, 120_000L), "[EventQueue] Event delivery failed: HTTP 429 (Retry-After)", "warning") to mapOf("retryAfterMs" to "120000"),
                 Triple(QueueReport.ConfigurationPause(401), "[EventQueue] Event queue paused: HTTP 401", "error") to emptyMap(),
+                Triple(QueueReport.ConfigurationRefused(403), "[EventQueue] Event delivery refused by configuration: HTTP 403", "error") to emptyMap(),
                 Triple(QueueReport.LocalFailure("IllegalStateException"), "[EventQueue] Event send failed locally: IllegalStateException", "error") to emptyMap(),
                 Triple(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException"), "[EventQueue] Event queue storage unavailable: write IOException", "error") to emptyMap(),
                 Triple(QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"), "[EventQueue] Event queue storage unavailable: delete IOException", "warning") to emptyMap(),

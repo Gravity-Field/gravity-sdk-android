@@ -220,14 +220,19 @@ class EventOutboxTest {
             assertEquals(Triple(DropReason.REJECTED, 1, status), Triple(dropped.reason, dropped.count, dropped.status))
             assertFalse(failures.single().toString().contains("private error"))
         }
-        // Configuration statuses and an unexpected status keep the entry: it is the setup or the
-        // device that failed, not this event (401/403/404 get their own pause with the next rule).
-        for (status in listOf(401, 403, 404, 600)) {
+        // Configuration statuses and an unexpected status are not REJECTED: they keep the entry,
+        // because the setup or the device failed, not this event. A configuration status pauses
+        // the whole queue without counting; an unexpected status is a local failure and counts.
+        for ((status, kind) in listOf(401 to PauseKind.CONFIGURATION, 403 to PauseKind.CONFIGURATION,
+                404 to PauseKind.CONFIGURATION, 600 to PauseKind.SERVER)) {
             val failures = mutableListOf<QueueReport>()
-            val queue = EventOutbox(Store(), { OfflineQueueSettings() }, { EventDeliveryResponse(status, "private error") },
-                onReport = { failures += it })
+            val stored = Store()
+            val queue = EventOutbox(stored, { OfflineQueueSettings() }, { EventDeliveryResponse(status, "private error") },
+                onReport = { failures += it }, configurationReported = java.util.concurrent.atomic.AtomicBoolean())
             assertNull(queue.submit(body, System.currentTimeMillis()))
             assertEquals(1, queue.pendingCount())
+            assertEquals("HTTP $status", kind, queue.pauseKind())
+            assertEquals("HTTP $status", if (kind == PauseKind.CONFIGURATION) 0 else 1, stored.entries.single().attempts)
             assertTrue(failures.none { it is QueueReport.Dropped })
             assertFalse(failures.toString().contains("private error"))
         }
@@ -238,16 +243,18 @@ class EventOutboxTest {
             val file = File(temporary.root, "budget-$status.json")
             var networkFailure = false
             var sends = 0
-            var now = 1000L
+            // A set wall clock: before it no first server failure time is recorded.
+            val start = EventOutbox.MIN_PLAUSIBLE_WALL_CLOCK + 1000L
+            var now = start
             fun queue() = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, {
                 sends++
                 if (networkFailure) throw IOException("offline")
                 EventDeliveryResponse(status, "")
             }, now = { now })
-            queue().submit(body, 1000L)
+            queue().submit(body, start)
             assertEquals("The online failure is the first attempt (decision 8)", 1,
                 FileEventQueueStore(file).read().single().attempts)
-            assertEquals(1000L, FileEventQueueStore(file).read().single().firstServerFailureAtMillis)
+            assertEquals(start, FileEventQueueStore(file).read().single().firstServerFailureAtMillis)
             for (count in 2..10) {
                 queue().flush()
                 assertEquals(count, FileEventQueueStore(file).read().single().attempts)
@@ -257,10 +264,10 @@ class EventOutboxTest {
                     FileEventQueueStore(file).read().single().attempts)
                 networkFailure = false
             }
-            now = 1000L + 86_399_999L
+            now = start + 86_399_999L
             queue().flush()
             assertEquals("Ten attempts within 24 h keep the entry", 11, FileEventQueueStore(file).read().single().attempts)
-            now = 1000L + 86_400_000L
+            now = start + 86_400_000L
             queue().flush()
             assertTrue("Ten attempts and 24 h remove the entry", FileEventQueueStore(file).read().isEmpty())
             val before = sends
@@ -456,13 +463,13 @@ class EventOutboxTest {
         var online = false
         val queue = EventOutbox(store, { configuration }, { sends++; if (!online) throw IOException(); EventDeliveryResponse(204, "") }, now = { 1000L })
         queue.submit(body, 1000L)
-        configuration = configuration.copy(enabled = false)
+        configuration = OfflineQueueSettings(enabled = false)
         queue.flush()
         assertEquals(1, sends)
         online = true
         assertEquals("", queue.submit("new", 1001L))
         assertEquals(1, queue.pendingCount())
-        configuration = configuration.copy(enabled = true)
+        configuration = OfflineQueueSettings(enabled = true)
         queue.flush()
         assertEquals(3, sends)
         assertEquals(0, queue.pendingCount())

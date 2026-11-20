@@ -14,6 +14,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class ResolvedEvent(val entry: QueuedEvent, val allowsResponse: Boolean)
 internal data class EventDeliveryResponse(val status: Int, val body: String, val retryAfter: List<String> = emptyList())
@@ -25,17 +27,24 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
  * - a server failure or a local exception counts an attempt of the entry and pauses the queue
  *   ([EventQueuePause.server]). The entry is dropped only once it has [MAX_SERVER_ATTEMPTS]
  *   attempts and its first one is [SERVER_BUDGET_MILLIS] old;
+ * - 429 or 503 with `Retry-After` waits exactly that long ([EventQueuePause.retryAfter]) and
+ *   counts nothing;
+ * - a configuration failure (401, 403, 404, 407, 3xx) pauses the whole queue
+ *   ([EventQueuePause.configuration]); nothing is counted or dropped, an online event included
+ *   (decision 5);
  * - a refused event (other 4xx) is dropped alone, and the queue goes on.
- * Only a pause's own end, a host flush or, for a network pause, a successful request or the
- * return to the foreground let the queue send again. An online send is one attempt: a server
- * failure is the entry's first attempt and its first server failure time (decision 8), and the
- * queue is not drained right after it.
+ * Only a pause's own end, a host flush (not for `Retry-After`, decision 4) or, for a network
+ * pause, a successful request or the return to the foreground let the queue send again; a new
+ * key, section or route ([onConfigurationChanged]) also ends a configuration or network pause.
+ * An online send is one attempt: a server failure is the entry's first attempt and its first
+ * server failure time (decision 8), and the queue is not drained right after it.
  *
  * [onReport] receives the queue's diagnostics ([QueueReport]); an exception it throws is ignored.
  * A failed delivery is not reported on its own: drops go out as one summary per reason and status
  * for each pass (and for each online send), and a network failure is never reported. An online
- * server failure opens an incident with one [QueueReport.ServerIncident]; the incident ends with
- * the next delivery from the queue.
+ * server failure, or any `Retry-After`, opens an incident with one [QueueReport.ServerIncident];
+ * the incident ends with the next delivery from the queue. A configuration pause is reported
+ * once per launch ([configurationReported] is the process's flag).
  */
 internal class EventOutbox(
     private val store: EventQueueStore,
@@ -48,6 +57,7 @@ internal class EventOutbox(
     private val replay: suspend (QueuedEvent, suspend (String) -> QueuedEvent?) -> EventDeliveryResponse? = { entry, _ -> send(entry) },
     retryClock: () -> Long = { System.nanoTime() / 1_000_000 },
     jitter: () -> Double = { kotlin.random.Random.nextDouble() },
+    private val configurationReported: AtomicBoolean = CONFIGURATION_REPORTED,
 ) {
     companion object {
         /** Attempts an entry must have had before the retry budget can drop it. */
@@ -61,13 +71,21 @@ internal class EventOutbox(
          * not synced its time): creation times are not clamped to it, so entries keep theirs.
          */
         internal const val MIN_PLAUSIBLE_WALL_CLOCK = 1_767_225_600_000L
+
+        /** Whether a configuration failure has been reported in this process (decision 2). */
+        private val CONFIGURATION_REPORTED = AtomicBoolean()
         private val outboxes = mutableMapOf<String, EventOutbox>()
         @Synchronized fun open(key: String, create: () -> EventOutbox): EventOutbox = outboxes.getOrPut(key, create)
     }
 
     private val pause = EventQueuePause(retryClock, jitter)
-    // An online server failure has been reported and no delivery has followed it; guarded by [state].
-    private var serverIncidentReported = false
+    // Kinds whose incident has been reported with no delivery after it; guarded by [state].
+    private val reportedIncidents = mutableSetOf<PauseKind>()
+    // Bumped by [onConfigurationChanged]: a configuration failure of a send begun before it is the
+    // old setup's, so it sets no pause.
+    private val configurationGeneration = AtomicLong()
+    // The route ([routeChanged]) this queue last saw.
+    private var route: String? = null
     private val state = Mutex()
     private val drain = Mutex()
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
@@ -99,8 +117,26 @@ internal class EventOutbox(
     /** The app came back to the foreground: ends a network pause only (row 3). */
     fun onForeground() { pause.networkRecovered(); wake() }
 
-    /** Settings changed (enabled, limits): the queue looks again; no pause ends. */
-    fun onSettingsChanged() { wake() }
+    /** Settings changed (enabled, limits): the queue looks again; only a network pause ends. */
+    fun onSettingsChanged() { pause.networkRecovered(); wake() }
+
+    /**
+     * A new key, section or route (any thread): ends a configuration or network pause, keeps a
+     * server or `Retry-After` one, and wakes the queue. A configuration failure of a send that
+     * was on the wire before this call sets no pause.
+     */
+    fun onConfigurationChanged() {
+        configurationGeneration.incrementAndGet()
+        pause.configurationChanged()
+        wake()
+    }
+
+    /** Records [route] as the one this queue sends to; returns whether it differs from the last one. */
+    @Synchronized fun routeChanged(route: String?): Boolean {
+        if (route == this.route) return false
+        this.route = route
+        return true
+    }
 
     fun start(scope: CoroutineScope): Job = scope.launch(dispatcher) {
         while (isActive) {
@@ -215,8 +251,9 @@ internal class EventOutbox(
     }
 
     /**
-     * force is a host's explicit flush: it ends a network or server pause (their ladders keep
-     * their step), never the enabled setting.
+     * force is a host's explicit flush: it ends a network, server or configuration pause (their
+     * ladders keep their step), never the enabled setting. A `Retry-After` pause stays: nothing is
+     * sent and the call returns.
      */
     suspend fun flush(force: Boolean = true) = withContext(dispatcher) {
         drain.withLock {
@@ -278,7 +315,9 @@ internal class EventOutbox(
             EventFailureKind.NETWORK -> if (failure.tls) report(QueueReport.Tls)
             EventFailureKind.SERVER, EventFailureKind.RETRY_AFTER ->
                 report(QueueReport.ServerIncident(failure.status, failure.retryAfterMillis))
-            EventFailureKind.CONFIGURATION -> report(QueueReport.ConfigurationPause(failure.status ?: 0))
+            // Nothing is paused without the queue: the report says the setup was refused.
+            EventFailureKind.CONFIGURATION ->
+                if (configurationReported.compareAndSet(false, true)) report(QueueReport.ConfigurationRefused(failure.status ?: 0))
             EventFailureKind.REJECTED -> report(QueueReport.Dropped(DropReason.REJECTED, 1, failure.status))
             EventFailureKind.LOCAL -> report(QueueReport.LocalFailure(failureDescription(response, error)))
         }
@@ -316,6 +355,7 @@ internal class EventOutbox(
      */
     private suspend fun attempt(entry: QueuedEvent, owner: Long, drops: DropSummary, deferred: Boolean = false): AttemptResult {
         if (state.withLock { generation != owner || entries.none { it.id == entry.id } }) return AttemptResult(stop = true)
+        val configuration = configurationGeneration.get()
         var response: EventDeliveryResponse? = null
         var error: Exception? = null
         try {
@@ -343,7 +383,7 @@ internal class EventOutbox(
                     AttemptResult(stop = true)
                 }
                 failure == null -> {
-                    if (deferred) { pause.delivered(); serverIncidentReported = false }
+                    if (deferred) { pause.delivered(); reportedIncidents.clear() }
                     remove(entry.id)
                     AttemptResult(response?.body)
                 }
@@ -352,14 +392,34 @@ internal class EventOutbox(
                     remove(entry.id)
                     AttemptResult()
                 }
-                // SERVER and LOCAL; RETRY_AFTER and CONFIGURATION get their own pauses with the next rule.
+                // The server said how long to wait: not an attempt of the entry.
+                failure.kind == EventFailureKind.RETRY_AFTER -> {
+                    val wait = failure.retryAfterMillis ?: MIN_RETRY_AFTER_MILLIS
+                    pause.retryAfter(wait)
+                    if (pause.kind == PauseKind.RETRY_AFTER && reportedIncidents.add(PauseKind.RETRY_AFTER)) {
+                        incident = QueueReport.ServerIncident(failure.status, wait)
+                    }
+                    AttemptResult(stop = true)
+                }
+                // Not this entry's fault: every entry would get the same answer. Nothing is counted
+                // or dropped, and an online event stays queued (decision 5).
+                failure.kind == EventFailureKind.CONFIGURATION -> {
+                    // The key or route changed while this was on the wire: the new setup is tried
+                    // at once (the pass goes on; an online entry is released to the woken queue).
+                    if (configurationGeneration.get() != configuration) return@withLock AttemptResult(stop = !deferred)
+                    pause.configuration()
+                    if (pause.kind == PauseKind.CONFIGURATION && configurationReported.compareAndSet(false, true)) {
+                        incident = QueueReport.ConfigurationPause(failure.status ?: 0)
+                    }
+                    AttemptResult(stop = true)
+                }
+                // SERVER and LOCAL.
                 else -> {
                     if (countFailure(entry.id, drops, failureDescription(response, error))) return@withLock AttemptResult()
                     // A running server pause keeps its step and end; a longer pause of another kind stays.
                     pause.server()
-                    if (!deferred && failure.kind != EventFailureKind.LOCAL && !serverIncidentReported &&
-                        pause.kind == PauseKind.SERVER) {
-                        serverIncidentReported = true
+                    if (!deferred && failure.kind != EventFailureKind.LOCAL && pause.kind == PauseKind.SERVER &&
+                        reportedIncidents.add(PauseKind.SERVER)) {
                         incident = QueueReport.ServerIncident(failure.status, null)
                     }
                     AttemptResult(stop = true)
@@ -380,18 +440,24 @@ internal class EventOutbox(
     /**
      * Counts a server failure or local exception against the stored entry [id] (the stored
      * version: the send may have rewritten its body): one more attempt, and its first failure
-     * time when it has none. A first failure in the future is taken as now once the clock is set
-     * (the clock moved back), so the budget never waits for a time that has not come. Returns
-     * true when that spends the budget and the entry was dropped into [drops].
+     * time when it has none. Before the clock is set ([MIN_PLAUSIBLE_WALL_CLOCK]) no first failure
+     * time is recorded, so no budget runs from a bogus time; the first count after it records one.
+     * A first failure in the future is taken as now once the clock is set (the clock moved back),
+     * so the budget never waits for a time that has not come. Returns true when that spends the
+     * budget and the entry was dropped into [drops].
      */
     private fun countFailure(id: String, drops: DropSummary, description: String): Boolean {
         val current = entries.firstOrNull { it.id == id } ?: return false
         val currentTime = now()
-        val first = current.firstServerFailureAtMillis
-            ?.let { if (it > currentTime && currentTime >= MIN_PLAUSIBLE_WALL_CLOCK) currentTime else it }
-            ?: currentTime
+        val clockSet = currentTime >= MIN_PLAUSIBLE_WALL_CLOCK
+        val stored = current.firstServerFailureAtMillis
+        val first = when {
+            stored == null -> currentTime.takeIf { clockSet }
+            stored > currentTime && clockSet -> currentTime
+            else -> stored
+        }
         val attempts = if (current.attempts < Int.MAX_VALUE) current.attempts + 1 else current.attempts
-        if (attempts >= MAX_SERVER_ATTEMPTS && currentTime - first >= SERVER_BUDGET_MILLIS) {
+        if (attempts >= MAX_SERVER_ATTEMPTS && first != null && currentTime - first >= SERVER_BUDGET_MILLIS) {
             drops.add(DropReason.RETRY_BUDGET, error = description)
             remove(id)
             return true

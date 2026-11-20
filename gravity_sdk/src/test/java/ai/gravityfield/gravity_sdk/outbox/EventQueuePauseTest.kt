@@ -172,6 +172,105 @@ class EventQueuePauseTest {
                 assertEquals("An earlier signal must not end a later pause", 5_000L, p.remainingMillis())
                 p.networkRecovered()
             }
+            // A configuration change raised on another thread at the same time as a recovery:
+            // both are applied, and neither ends a pause that starts after them.
+            repeat(250) { round ->
+                if (round % 2 == 0) p.network() else p.configuration()
+                val start = CyclicBarrier(3)
+                val first = pool.submit { start.await(); p.configurationChanged() }
+                val second = pool.submit { start.await(); p.networkRecovered() }
+                start.await()
+                first.get(5, TimeUnit.SECONDS); second.get(5, TimeUnit.SECONDS)
+                assertNull("Concurrent signals must end a network or configuration pause", p.kind)
+                p.configurationChanged()
+                p.configuration()
+                assertEquals("An earlier signal must not end a later pause", PauseKind.CONFIGURATION, p.kind)
+                p.configurationChanged()
+                assertNull(p.kind)
+            }
         } finally { pool.shutdownNow() }
+    }
+
+    @Test fun configurationLadderAndCap() {
+        val p = pause()
+        listOf(60_000L, 120_000, 300_000, 900_000, 1_800_000, 3_600_000, 3_600_000).forEach {
+            p.configuration(); assertEquals(it, p.remainingMillis()); assertEquals(PauseKind.CONFIGURATION, p.kind); t += it
+        }
+        val top = pause(random = { 0.999 })
+        repeat(6) { top.configuration(); t += top.remainingMillis() }
+        top.configuration()
+        assertEquals("The configuration cap holds with jitter", 3_600_000L, top.remainingMillis())
+        val low = pause(random = { 0.0 })
+        low.configuration()
+        assertEquals(48_000L, low.remainingMillis())
+    }
+
+    @Test fun retryAfterWaitsExactlyAndNeverShortens() {
+        val p = pause(random = { 0.999 })
+        p.retryAfter(120_000)
+        assertEquals("Retry-After has no jitter", 120_000L, p.remainingMillis())
+        assertEquals(PauseKind.RETRY_AFTER, p.kind)
+        p.retryAfter(10_000)
+        assertEquals("A shorter Retry-After does not shorten the running one", 120_000L, p.remainingMillis())
+        t += 10_000
+        p.retryAfter(200_000)
+        assertEquals("A later Retry-After extends it", 200_000L, p.remainingMillis())
+        p.server(); p.configuration()
+        assertEquals(PauseKind.RETRY_AFTER, p.kind)
+        assertEquals(200_000L, p.remainingMillis())
+        p.networkRecovered(); p.configurationChanged()
+        assertEquals("Recovery and a new configuration keep a Retry-After pause", PauseKind.RETRY_AFTER, p.kind)
+        t += 200_000
+        assertNull(p.kind)
+
+        val n = pause()
+        n.network(); repeat(5) { t += n.remainingMillis(); n.network() }
+        n.retryAfter(1_000)
+        assertEquals("A Retry-After answer replaces a network pause", PauseKind.RETRY_AFTER, n.kind)
+        assertEquals(1_000L, n.remainingMillis())
+    }
+
+    @Test fun liftForFlushRespectsRetryAfterAndEndsConfiguration() {
+        val p = pause()
+        p.retryAfter(60_000)
+        assertFalse(p.liftForFlush())
+        assertEquals(PauseKind.RETRY_AFTER, p.kind)
+        assertEquals(60_000L, p.remainingMillis())
+        t += 60_000
+
+        p.configuration(); t += p.remainingMillis()
+        p.configuration()
+        assertEquals(120_000L, p.remainingMillis())
+        assertTrue(p.liftForFlush())
+        assertNull(p.kind)
+        p.configuration()
+        assertEquals("The configuration ladder keeps its step", 300_000L, p.remainingMillis())
+    }
+
+    @Test fun configurationChangeEndsNetworkAndConfigurationPausesOnly() {
+        val p = pause()
+        p.configuration(); t += p.remainingMillis()
+        p.configuration()
+        p.configurationChanged()
+        assertNull(p.kind)
+        p.configuration()
+        assertEquals("Only a delivery restarts the configuration ladder", 300_000L, p.remainingMillis())
+        t += 300_000
+
+        p.network(); t += p.remainingMillis(); p.network()
+        assertEquals(15_000L, p.remainingMillis())
+        p.configurationChanged()
+        assertNull(p.kind)
+        p.network()
+        assertEquals("A new route restarts the network ladder", 5_000L, p.remainingMillis())
+        t += 5_000
+
+        p.server()
+        p.configurationChanged()
+        assertEquals("A server pause stays", PauseKind.SERVER, p.kind)
+        t += 5_000
+        p.delivered()
+        p.configuration()
+        assertEquals("A delivery restarts the configuration ladder", 60_000L, p.remainingMillis())
     }
 }

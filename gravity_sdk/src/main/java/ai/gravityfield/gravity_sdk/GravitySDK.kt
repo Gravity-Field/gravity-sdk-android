@@ -243,10 +243,11 @@ class GravitySDK private constructor(
             Prefs.initialize(context)
             DeviceUtils.initialize(context)
             GravityRepository.sessionManager.initialize()
-            _instance?.presentationGate?.reset()
-            _instance?.stopDeliveryRuntime()
-            _instance?.stopEventQueueRuntime()
-            _instance = GravitySDK(
+            val previous = _instance
+            previous?.presentationGate?.reset()
+            previous?.stopDeliveryRuntime()
+            previous?.stopEventQueueRuntime()
+            val sdk = GravitySDK(
                 apiKey,
                 section,
                 gravityEventCallback,
@@ -256,9 +257,19 @@ class GravitySDK private constructor(
                 inAppPreparation,
                 context.applicationContext,
             )
-            _instance?.startDeliveryRuntime()
-            _instance?.startEventQueueRuntime()
-            initializedInstances.value = _instance
+            // The route survives initialize, as on Flutter: a re-initialize never bypasses the proxy.
+            sdk.proxyUrl = previous?.proxyUrl
+            _instance = sdk
+            sdk.startDeliveryRuntime()
+            sdk.startEventQueueRuntime()
+            sdk.eventOutbox.routeChanged(sdk.proxyUrl)
+            // A new key or section may be what the server waited for, and entries of a key that
+            // came back are due again. The same ones again change nothing for the server: a
+            // pause keeps its time and step (an app may initialize in every Activity).
+            if (previous == null || previous.apiKey != apiKey || previous.section != section) {
+                sdk.eventOutbox.onConfigurationChanged()
+            }
+            initializedInstances.value = sdk
         }
 
         /** No preparation configured passes the content through unchanged; otherwise delegates to it. */
@@ -347,6 +358,7 @@ class GravitySDK private constructor(
     }
     internal fun wakeEventQueue() { eventOutbox.onRequestSucceeded() }
 
+    /** Process-wide; a change wakes the queue and ends only a network pause. */
     var offlineQueueSettings: OfflineQueueSettings
         get() = configuredOfflineQueue
         set(value) {
@@ -354,7 +366,11 @@ class GravitySDK private constructor(
             _instance?.eventOutbox?.onSettingsChanged()
         }
 
-    /** Retries queued /event requests for this configuration; delayed responses never present content. */
+    /**
+     * Retries queued /event requests for this configuration; delayed responses never present content.
+     * Ends a network, server or configuration pause (their backoff keeps its step), but not a
+     * `Retry-After` pause: then nothing is sent and the call returns.
+     */
     suspend fun flushQueue() { requireInitialized(); eventOutbox.flush() }
 
     /** Drops queued /event bodies for this configuration; resetUser keeps them. Already dispatched responses are ignored. */
@@ -499,6 +515,10 @@ class GravitySDK private constructor(
         this.options = options ?: Options()
         this.contentSettings = contentSettings ?: ContentSettings()
         this.proxyUrl = proxyUrl
+        // Queued events go to the route current when they are sent: a new one may fix what the
+        // server refused. Compared with the route the queue saw last, so the same proxyUrl set
+        // again (e.g. in every Activity) lifts nothing.
+        if (eventOutbox.routeChanged(proxyUrl)) eventOutbox.onConfigurationChanged()
     }
 
     fun setUser(userId: String, sessionId: String) {

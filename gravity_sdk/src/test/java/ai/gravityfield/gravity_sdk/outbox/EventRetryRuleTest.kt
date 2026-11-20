@@ -31,21 +31,24 @@ import org.robolectric.annotation.Config
 class EventRetryRuleTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    // A set wall clock: before it no first server failure time is recorded.
+    private val set = EventOutbox.MIN_PLAUSIBLE_WALL_CLOCK
+
     private fun List<QueueReport>.drops() =
         filterIsInstance<QueueReport.Dropped>().map { Triple(it.reason, it.count, it.status) }
 
     @Test fun serverFailureIsDroppedOnlyAfterTenAttemptsAndTwentyFourHours() = runBlocking {
-        var now = 0L; var tick = 0L
-        val store = MemoryEventQueueStore(listOf(queued("a")))
+        var now = set; var tick = 0L
+        val store = MemoryEventQueueStore(listOf(queued("a", createdAt = set)))
         val reports = mutableListOf<QueueReport>()
         val q = EventOutbox(store, { OfflineQueueSettings() }, { status(503) }, now = { now },
             onReport = { reports += it }, retryClock = { tick }, jitter = { 0.5 })
         repeat(10) { q.flush(); tick += 1_800_000 }
         assertEquals(10, store.entries.single().attempts)
-        assertEquals(0L, store.entries.single().firstServerFailureAtMillis)
-        now = 86_399_999; q.flush(); assertEquals(1, store.entries.size)
+        assertEquals(set, store.entries.single().firstServerFailureAtMillis)
+        now = set + 86_399_999; q.flush(); assertEquals(1, store.entries.size)
         assertEquals(11, store.entries.single().attempts)
-        now = 86_400_000; tick += 1_800_000; q.flush()
+        now = set + 86_400_000; tick += 1_800_000; q.flush()
         assertTrue(store.entries.isEmpty())
         assertEquals(listOf(Triple(DropReason.RETRY_BUDGET, 1, null)), reports.drops())
         assertTrue("Deferred server failures are not reported one by one: $reports",
@@ -58,6 +61,21 @@ class EventRetryRuleTest {
             retryClock = { 0L }, jitter = { 0.5 })
         q.flush()
         assertEquals(41, store.entries.single().attempts)
+    }
+
+    @Test fun firstServerFailureIsNotRecordedBeforeTheClockIsSet() = runBlocking {
+        var now = 1_000L; var tick = 0L
+        // Created at a time the device has not reached yet: kept, as the clock is not set.
+        val store = MemoryEventQueueStore(listOf(queued("a", createdAt = set, attempts = 20)))
+        val q = EventOutbox(store, { OfflineQueueSettings() }, { status(503) }, now = { now },
+            retryClock = { tick }, jitter = { 0.5 })
+        q.flush()
+        assertEquals(21, store.entries.single().attempts)
+        assertNull("A clock that is not set yet is no time to start the budget from", store.entries.single().firstServerFailureAtMillis)
+        now = 86_400_000L * 3; tick += 1_800_000; q.flush()
+        assertEquals("No budget runs without a first failure time", 1, store.entries.size)
+        now = set + 5; tick += 1_800_000; q.flush()
+        assertEquals(set + 5, store.entries.single().firstServerFailureAtMillis)
     }
 
     @Test fun wallClockMovedBackDoesNotShortenRetryBudget() = runBlocking {
@@ -86,23 +104,23 @@ class EventRetryRuleTest {
 
     @Test fun firstServerFailureSurvivesRewriteAndRestart() = runBlocking {
         val file = File(temporary.root, "queue.json")
-        FileEventQueueStore(file).write(listOf(QueuedEvent(body = """{"user":{},"data":[]}""", createdAtMillis = 1_000L)))
-        val first = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, { status(503) }, now = { 2_000L },
+        FileEventQueueStore(file).write(listOf(QueuedEvent(body = """{"user":{},"data":[]}""", createdAtMillis = set + 1_000L)))
+        val first = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, { status(503) }, now = { set + 2_000L },
             retryClock = { 0L }, jitter = { 0.5 })
         first.flush()
-        assertEquals(2_000L, FileEventQueueStore(file).read().single().firstServerFailureAtMillis)
+        assertEquals(set + 2_000L, FileEventQueueStore(file).read().single().firstServerFailureAtMillis)
 
         val proposed = """{"user":{"uid":"bound"},"data":[]}"""
         var sent: QueuedEvent? = null
         val restarted = EventOutbox(FileEventQueueStore(file), { OfflineQueueSettings() }, { sent = it; status(503) },
-            now = { 3_000L }, retryClock = { 0L }, jitter = { 0.5 },
+            now = { set + 3_000L }, retryClock = { 0L }, jitter = { 0.5 },
             replay = { _, resolve -> resolve(proposed)?.let { sent = it; status(503) } })
         restarted.flush()
         val stored = FileEventQueueStore(file).read().single()
         assertEquals("The send rewrote the stored body", proposed, sent?.body)
         assertEquals(proposed, stored.body)
         assertEquals(2, stored.attempts)
-        assertEquals(2_000L, stored.firstServerFailureAtMillis)
+        assertEquals(set + 2_000L, stored.firstServerFailureAtMillis)
     }
 
     @Test fun networkFailuresAreNotCounted() = runBlocking {
@@ -124,20 +142,20 @@ class EventRetryRuleTest {
     }
 
     @Test fun localExceptionIsCountedAndBudgeted() = runBlocking {
-        var now = 0L; var tick = 0L
-        val store = MemoryEventQueueStore(listOf(queued("a", createdAt = 0L)))
+        var now = set; var tick = 0L
+        val store = MemoryEventQueueStore(listOf(queued("a", createdAt = set)))
         val reports = mutableListOf<QueueReport>()
         val q = EventOutbox(store, { OfflineQueueSettings() }, { throw IllegalStateException("boom") }, now = { now },
             onReport = { reports += it }, retryClock = { tick }, jitter = { 0.5 })
         q.flush(force = false)
         assertEquals(1, store.entries.single().attempts)
-        assertEquals(0L, store.entries.single().firstServerFailureAtMillis)
+        assertEquals(set, store.entries.single().firstServerFailureAtMillis)
         assertEquals(PauseKind.SERVER, q.pauseKind())
         assertEquals(5_000L, q.pauseRemainingMillis())
         assertEquals(listOf<QueueReport>(QueueReport.LocalFailure("IllegalStateException")), reports)
         repeat(8) { q.flush(); tick += 1_800_000 }
         assertEquals(9, store.entries.single().attempts)
-        now = 86_400_000; q.flush()
+        now = set + 86_400_000; q.flush()
         assertTrue(store.entries.isEmpty())
         assertEquals(listOf(Triple(DropReason.RETRY_BUDGET, 1, null)), reports.drops())
     }
@@ -243,16 +261,16 @@ class EventRetryRuleTest {
         val store = MemoryEventQueueStore()
         val reports = mutableListOf<QueueReport>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val q = EventOutbox(store, { OfflineQueueSettings() }, { sends++; status(503) }, now = { 7_000L },
+        val q = EventOutbox(store, { OfflineQueueSettings() }, { sends++; status(503) }, now = { set + 7_000L },
             onReport = { synchronized(reports) { reports += it } }, retryClock = { tick }, jitter = { 0.5 })
         try {
             q.start(scope)
-            assertNull(q.submit("online", 7_000L))
+            assertNull(q.submit("online", set + 7_000L))
             delay(300)
             assertEquals("One online attempt and no drain right after it", 1, sends)
             val entry = store.entries.single()
             assertEquals(1, entry.attempts)
-            assertEquals(7_000L, entry.firstServerFailureAtMillis)
+            assertEquals(set + 7_000L, entry.firstServerFailureAtMillis)
             assertEquals(PauseKind.SERVER, q.pauseKind())
             assertEquals(5_000L, q.pauseRemainingMillis())
             assertEquals(listOf<QueueReport>(QueueReport.ServerIncident(503, null)), synchronized(reports) { reports.toList() })
@@ -285,11 +303,11 @@ class EventRetryRuleTest {
     @Test fun onlineLocalFailureIsCountedWithoutIncident() = runBlocking {
         val store = MemoryEventQueueStore()
         val reports = mutableListOf<QueueReport>()
-        val q = EventOutbox(store, { OfflineQueueSettings() }, { throw IllegalStateException("boom") }, now = { 1_000L },
+        val q = EventOutbox(store, { OfflineQueueSettings() }, { throw IllegalStateException("boom") }, now = { set + 1_000L },
             onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
-        assertNull(q.submit("online", 1_000L))
+        assertNull(q.submit("online", set + 1_000L))
         assertEquals(1, store.entries.single().attempts)
-        assertEquals(1_000L, store.entries.single().firstServerFailureAtMillis)
+        assertEquals(set + 1_000L, store.entries.single().firstServerFailureAtMillis)
         assertEquals(PauseKind.SERVER, q.pauseKind())
         assertEquals(listOf<QueueReport>(QueueReport.LocalFailure("IllegalStateException")), reports)
     }

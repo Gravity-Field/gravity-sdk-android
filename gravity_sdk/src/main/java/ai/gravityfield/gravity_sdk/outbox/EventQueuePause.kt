@@ -10,13 +10,15 @@ internal enum class PauseKind { NETWORK, SERVER, RETRY_AFTER, CONFIGURATION }
  * The one pause of the `/event` queue, on the monotonic [clock], with its own ladder per kind.
  *
  * A delay is `round(step * (0.8 + 0.4 * random()))`, then the ladder's cap (the network ladder
- * has none). A new pause never cuts a longer running one short: the deadline that comes later
- * stays, with its kind. Two exceptions: a pause of the same kind that is running keeps its step
- * and its end, and a server answer always replaces a network pause (the network is evidently
- * back). A ladder moves one step each time its pause starts.
+ * has none); a `Retry-After` pause waits exactly what the server asked for. A new pause never
+ * cuts a longer running one short: the deadline that comes later stays, with its kind. Two
+ * exceptions: a pause of the same kind that is running keeps its step and its end (a later
+ * `Retry-After` extends one), and a server answer always replaces a network pause (the network
+ * is evidently back). A ladder moves one step each time its pause starts; only a delivery
+ * restarts the server and configuration ladders.
  *
- * [networkRecovered] may be called on any thread: it sets an atomic flag that the next read
- * applies. Everything else runs under the outbox's state lock.
+ * [networkRecovered] and [configurationChanged] may be called on any thread: they set an atomic
+ * flag that the next read applies. Everything else runs under the outbox's state lock.
  */
 internal class EventQueuePause(
     private val clock: () -> Long,
@@ -26,10 +28,13 @@ internal class EventQueuePause(
         val NETWORK_STEPS = longArrayOf(5_000, 15_000, 45_000, 120_000, 300_000, 900_000)
         val SERVER_STEPS = longArrayOf(5_000, 15_000, 45_000, 120_000, 300_000, 900_000, 1_800_000)
         const val SERVER_CAP = 1_800_000L
+        val CONFIGURATION_STEPS = longArrayOf(60_000, 120_000, 300_000, 900_000, 1_800_000, 3_600_000)
+        const val CONFIGURATION_CAP = 3_600_000L
 
         /** What is left of a network pause after the clock moved back is capped by it. */
         private const val NETWORK_REMAINING_CAP = MAX_RETRY_AFTER_MILLIS
         private const val NETWORK_RECOVERED = 1
+        private const val CONFIGURATION_CHANGED = 2
     }
 
     private val signals = AtomicInteger()
@@ -37,6 +42,7 @@ internal class EventQueuePause(
     private var deadline = 0L
     private var networkStep = 0
     private var serverStep = 0
+    private var configurationStep = 0
 
     /** The running pause, or null once it has ended. */
     val kind: PauseKind? get() { settle(clock()); return current }
@@ -58,16 +64,48 @@ internal class EventQueuePause(
         if (begin(PauseKind.SERVER) { delay(SERVER_STEPS, serverStep, SERVER_CAP) }) serverStep = next(serverStep, SERVER_STEPS)
     }
 
+    /**
+     * The server asked to wait [millis] (429 or 503 with `Retry-After`, already clamped). Not a
+     * ladder: the wait is exact, and a running `Retry-After` pause only ever gets longer.
+     */
+    fun retryAfter(millis: Long) {
+        val now = clock()
+        settle(now)
+        if (current == PauseKind.RETRY_AFTER) {
+            if (now + millis > deadline) deadline = now + millis
+            return
+        }
+        begin(PauseKind.RETRY_AFTER) { millis }
+    }
+
+    /** The server refused this setup (401, 403, 404, 407, 3xx): the whole queue waits. */
+    fun configuration() {
+        if (begin(PauseKind.CONFIGURATION) { delay(CONFIGURATION_STEPS, configurationStep, CONFIGURATION_CAP) }) {
+            configurationStep = next(configurationStep, CONFIGURATION_STEPS)
+        }
+    }
+
     /** The network is back (any thread): ends a network pause and restarts its ladder, nothing else. */
     fun networkRecovered() = signal(NETWORK_RECOVERED)
 
     /**
-     * The host flushes the queue: a network or server pause ends now, and both ladders keep
-     * their step. Returns whether the queue may send.
+     * A new key, section or route (any thread): what the server refused may work now, and a
+     * network failure on the old route says nothing about the new one. Ends a configuration or
+     * network pause and restarts the network ladder; the configuration ladder keeps its step,
+     * so a setup that is still wrong keeps backing off. Server and `Retry-After` pauses stay:
+     * they are about the server, not this setup.
+     */
+    fun configurationChanged() = signal(CONFIGURATION_CHANGED)
+
+    /**
+     * The host flushes the queue: a network, server or configuration pause ends now, and every
+     * ladder keeps its step. A `Retry-After` pause is the server's explicit request: it stays,
+     * and this returns false (the queue may not send).
      */
     fun liftForFlush(): Boolean {
         settle(clock())
-        if (current == PauseKind.NETWORK || current == PauseKind.SERVER) current = null
+        if (current == PauseKind.RETRY_AFTER) return false
+        current = null
         return true
     }
 
@@ -78,10 +116,11 @@ internal class EventQueuePause(
         if (current == PauseKind.NETWORK) current = null
     }
 
-    /** A deferred send was delivered: the network and server ladders start over. */
+    /** A deferred send was delivered: the network, server and configuration ladders start over. */
     fun delivered() {
         networkStep = 0
         serverStep = 0
+        configurationStep = 0
     }
 
     // getAndUpdate requires API 24; the same atomic merge on minSdk 21.
@@ -95,10 +134,11 @@ internal class EventQueuePause(
     /** Applies pending signals, ends a pause that is over, and caps what is left of one. */
     private fun settle(now: Long) {
         val pending = signals.getAndSet(0)
-        if (pending and NETWORK_RECOVERED != 0) {
+        if (pending and (NETWORK_RECOVERED or CONFIGURATION_CHANGED) != 0) {
             networkStep = 0
             if (current == PauseKind.NETWORK) current = null
         }
+        if (pending and CONFIGURATION_CHANGED != 0 && current == PauseKind.CONFIGURATION) current = null
         val kind = current ?: return
         val left = deadline - now
         if (left <= 0) { current = null; return }
@@ -134,6 +174,7 @@ internal class EventQueuePause(
 
     private fun cap(kind: PauseKind): Long = when (kind) {
         PauseKind.SERVER -> SERVER_CAP
-        PauseKind.NETWORK, PauseKind.RETRY_AFTER, PauseKind.CONFIGURATION -> NETWORK_REMAINING_CAP
+        PauseKind.CONFIGURATION -> CONFIGURATION_CAP
+        PauseKind.NETWORK, PauseKind.RETRY_AFTER -> NETWORK_REMAINING_CAP
     }
 }

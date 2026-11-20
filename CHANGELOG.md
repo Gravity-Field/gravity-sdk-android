@@ -10,11 +10,13 @@
 
 - Do not send diagnostic reports for network failures (no connection, timeout, DNS, refused or reset connection), HTTP 499 or a campaign miss (HTTP 404 on `/choose`); a TLS failure sends one warning per launch, and one failure sends one report, preferring a server error over a later network error of the same call.
 
-- Stop sending a diagnostic report for each failed or queued `/event` delivery: dropped queue entries (expired, over the limit, out of retries or rejected with HTTP 4xx) are reported as one summary per delivery pass with the count, and a queue storage failure, a local send failure or an unexpected status is reported once per launch, also when the queue is disabled.
+- Stop sending a diagnostic report for each failed or queued `/event` delivery: dropped queue entries (expired, over the limit, out of retries or rejected with an HTTP 4xx other than 401, 403, 404, 407, 408 and 429) are reported as one summary per delivery pass with the count, and a queue storage failure or a local send failure (an exception or an HTTP status outside 2xx–5xx) is one report per type per launch, also when the queue is disabled.
 
 - Keep the readable `/event` queue entries when others are damaged: a damaged entry or file is skipped and reported once per launch with the number of lost entries, entries written by a newer SDK stay on disk without a report until `clearQueue` removes them, an entry created in the future counts as created now, and a failed removal after a successful delivery is one warning per launch and may resend the event after a restart.
 
 - Separate network and server pauses of the `/event` queue: a network failure (or HTTP 499) waits 5 s, 15 s, 45 s, 2 min, 5 min, then 15 min without counting an attempt, and ends when a Gravity API request succeeds or the app returns to the foreground; HTTP 408, 429 and 5xx or a local exception wait 5 s up to 30 min, are not cut short by those signals, and drop an entry only after 10 attempts and 24 hours since its first server failure (an invalid `proxyUrl` keeps the queue); an online `/event` with a server error is sent once, queued as its first attempt without an immediate retry, and reported as one warning per incident.
+
+- Honour `Retry-After` on HTTP 429 and 503 from `/event`: the queue waits exactly that long (1 s to 1 h) without counting an attempt, `flushQueue` does not cut the wait short, and each incident is one warning; HTTP 401, 403, 404, 407 and redirects pause the whole queue for 1 min, 2 min, 5 min, 15 min, 30 min, then 1 h without dropping or counting entries (an online event stays queued), with one error report per launch; this pause ends on `flushQueue`, a new `proxyUrl` or `initialize` with another key or section, not on `initialize` with the same key and section, and `initialize` keeps the `proxyUrl` set before it. `OfflineQueueSettings` is a plain class without `copy` and rejects non-positive limits with `IllegalArgumentException`.
 
 ## 1.3.1
 

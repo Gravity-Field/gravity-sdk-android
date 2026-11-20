@@ -499,6 +499,8 @@ internal class GravityRepository(
                 warning, report.retryAfterMillis?.let { mapOf("retryAfterMs" to it.toString()) }.orEmpty())
             is QueueReport.ConfigurationPause ->
                 QueueDiagnostic(EVENT_QUEUE, "Event queue paused: HTTP ${report.status}", error)
+            is QueueReport.ConfigurationRefused ->
+                QueueDiagnostic(EVENT_QUEUE, "Event delivery refused by configuration: HTTP ${report.status}", error)
             is QueueReport.LocalFailure -> QueueDiagnostic(EVENT_QUEUE,
                 "Event send failed locally: ${QueueReport.boundedDescription(report.type)}", error)
             is QueueReport.StorageFailure -> QueueDiagnostic(EVENT_QUEUE,
