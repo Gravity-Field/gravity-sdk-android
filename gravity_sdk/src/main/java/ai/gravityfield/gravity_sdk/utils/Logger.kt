@@ -1,7 +1,9 @@
 package ai.gravityfield.gravity_sdk.utils
 
+import ai.gravityfield.gravity_sdk.models.internal.LogMessageLevel
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +18,14 @@ internal object Logger {
 
     // Internal switch lets local transport tests disable remote diagnostics without reflection.
     @Volatile internal var errorReportingEnabled = true
+
+    /**
+     * Repository that sends [e] and [warning] reports. Tests point it at a repository with a
+     * loopback `errorEndpoint` and a fresh limiter, so they neither reach sdk-sentry nor share
+     * report types across the JVM, and restore the default afterwards.
+     */
+    @VisibleForTesting
+    @Volatile internal var reportTarget: () -> GravityRepository = { GravityRepository.instance }
 
     var logLevel: LogLevel = LogLevel.NONE
         private set
@@ -36,21 +46,54 @@ internal object Logger {
         }
     }
 
+    /**
+     * Logs an error and, with [sendToBack], reports it to sdk-sentry (one report per type per
+     * launch). [cause] is the failure being reported; [extra] goes to the report's `extra`.
+     */
     fun e(
         prefix: String,
         message: String,
         throwable: Throwable? = null,
         sendToBack: Boolean = true,
+        cause: Throwable? = throwable,
+        extra: Map<String, String> = emptyMap(),
     ) {
         val fullMessage = "[$prefix] $message"
         if (LogLevel.ERROR.priority >= logLevel.priority) {
             Log.e(TAG, fullMessage, throwable)
         }
 
-        if (sendToBack) report {
-            GravityRepository.instance.sendErrorMessage(
+        if (!sendToBack) return
+        // Resolve the target at the call, not when the background send starts.
+        val target = reportTarget
+        report {
+            target().sendErrorMessage(
                 message = fullMessage,
-                stacktrace = throwable?.stackTraceToString() ?: ""
+                stacktrace = throwable?.stackTraceToString() ?: "",
+                extra = extra,
+            )
+        }
+    }
+
+    /** Logs a warning locally and reports it to sdk-sentry with level `warning`. */
+    fun warning(
+        prefix: String,
+        message: String,
+        cause: Throwable? = null,
+        extra: Map<String, String> = emptyMap(),
+    ) {
+        val fullMessage = "[$prefix] $message"
+        if (LogLevel.INFO.priority >= logLevel.priority) {
+            Log.w(TAG, fullMessage)
+        }
+
+        val target = reportTarget
+        report {
+            target().sendErrorMessage(
+                message = fullMessage,
+                stacktrace = "",
+                level = LogMessageLevel.WARNING,
+                extra = extra,
             )
         }
     }

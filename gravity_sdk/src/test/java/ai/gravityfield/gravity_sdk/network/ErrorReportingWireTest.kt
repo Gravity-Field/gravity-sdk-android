@@ -35,7 +35,10 @@ class ErrorReportingWireTest {
         override fun remove() { value = null }
     }
     @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
-    @After fun cleanup() { Logger.errorReportingEnabled = true; Logger.configure(LogLevel.NONE) }
+    @After fun cleanup() {
+        Logger.errorReportingEnabled = true; Logger.configure(LogLevel.NONE)
+        Logger.reportTarget = { GravityRepository.instance }
+    }
     private fun client(handler: MockRequestHandler) = HttpClient(MockEngine(handler)) {
         // Diagnostic fixtures must raise an HTTP exception independently of repository policy flags.
         HttpResponseValidator {
@@ -141,6 +144,60 @@ class ErrorReportingWireTest {
                 assertTrue(ShadowLog.getLogs().all { it.throwable == null })
                 if (status == HttpStatusCode.BadRequest) assertTrue(logs().contains("POST failed: HTTP 400 /visit"))
             } finally { http.close(); ShadowLog.clear() }
+        }
+    }
+
+    /** Routes Logger reports to a loopback /error with a limiter of its own, so no test shares launch types. */
+    private fun loopbackReports(server: HeadlessRecordingServer): GravityRepository {
+        val repo = GravityRepository(SessionManager(Storage("uid")), section = { "section" },
+            device = { Device("agent", "device-id", null, null) }, endpoint = { server.url },
+            errorReportLimiter = ErrorReportLimiter(), errorEndpoint = { "${server.url}/error" })
+        Logger.reportTarget = { repo }
+        Logger.errorReportingEnabled = true
+        return repo
+    }
+    private suspend fun awaitRequests(server: HeadlessRecordingServer, count: Int) =
+        withTimeout(10_000) { while (server.paths.size < count) delay(10) }
+
+    @Test fun warningReportCarriesLevelWarningAndExtra() = runBlocking {
+        val server = HeadlessRecordingServer { _, _ -> 200 to "{}" }
+        server.start()
+        try {
+            loopbackReports(server)
+            Logger.warning("Q", "m", extra = mapOf("count" to "3"))
+            awaitRequests(server, 1)
+            val report = JSONObject(server.bodies.single())
+            assertEquals("/error", server.paths.single())
+            assertEquals("warning", report.getString("level"))
+            assertEquals("[Q] m", report.getString("message"))
+            assertEquals("3", report.getJSONObject("extra").getString("count"))
+            assertTrue(logs().contains("[Q] m"))
+        } finally { server.stop() }
+    }
+
+    @Test fun errorReportCarriesLevelErrorAndExtra() = runBlocking {
+        val server = HeadlessRecordingServer { _, _ -> 200 to "{}" }
+        server.start()
+        try {
+            loopbackReports(server)
+            Logger.e("Q", "m", extra = mapOf("count" to "3"))
+            awaitRequests(server, 1)
+            val report = JSONObject(server.bodies.single())
+            assertEquals("error", report.getString("level"))
+            assertEquals("3", report.getJSONObject("extra").getString("count"))
+        } finally { server.stop() }
+    }
+
+    @Test fun sdkSentry400KeepsTypeAnd503And307ReleaseIt() = runBlocking {
+        for ((status, expected) in listOf(400 to 1, 404 to 1, 503 to 2, 408 to 2, 429 to 2, 307 to 2)) {
+            val server = HeadlessRecordingServer { _, _ -> status to "{}" }
+            server.start()
+            try {
+                val repo = loopbackReports(server)
+                repo.sendErrorMessage("[Q] same failure", "")
+                repo.sendErrorMessage("[Q] same failure", "")
+                assertEquals("HTTP $status", expected, server.paths.size)
+            } finally { server.stop() }
         }
     }
 

@@ -30,13 +30,16 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ErrorReportLimiterWireTest {
+    /** Distinct report types: digits would be folded into one type by [ErrorReportLimiter.fingerprintFor]. */
+    private fun letters(n: Int) = "${'a' + n / 26}${'a' + n % 26}"
+
     @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
     @After fun cleanup() { Logger.errorReportingEnabled = true; Logger.configure(LogLevel.NONE) }
 
     @Test fun budgetDropsBeforeDeviceAndPayloadFormatting() = runBlocking {
         val h = Harness()
         try {
-            repeat(12) { h.repo.sendErrorMessage("failure-$it", "") }
+            repeat(12) { h.repo.sendErrorMessage("failure-${letters(it)}", "") }
             assertEquals(10, h.posts.get())
             assertEquals(10, h.sections.get())
             assertEquals(10, h.devices.get())
@@ -72,7 +75,7 @@ class ErrorReportLimiterWireTest {
     @Test fun budgetDropDoesNotWaitForPendingIdentityOrLogAgain() = runBlocking {
         val h = Harness()
         try {
-            repeat(10) { h.repo.sendErrorMessage("failure-$it", "") }
+            repeat(10) { h.repo.sendErrorMessage("failure-${letters(it)}", "") }
             val change = h.blockIdentity()
             val dropped = async(start = CoroutineStart.UNDISPATCHED) { h.repo.sendErrorMessage("over budget", "") }
             try {
@@ -114,7 +117,7 @@ class ErrorReportLimiterWireTest {
     @Test fun failedSendsStillConsumeTheAttemptBudget() = runBlocking {
         val h = Harness { HttpStatusCode.InternalServerError }
         try {
-            repeat(12) { h.repo.sendErrorMessage("failure-$it", "") }
+            repeat(12) { h.repo.sendErrorMessage("failure-${letters(it)}", "") }
             assertEquals(10, h.posts.get())
             assertEquals(10, h.sections.get())
         } finally { h.close() }
@@ -142,7 +145,7 @@ class ErrorReportLimiterWireTest {
     @Test fun sendFailureDiagnosticsExcludePerRequestIdsAndThrowableStacks() = runBlocking {
         val h = Harness { n -> throw IOException("per-request-id-$n BODY-SECRET") }
         try {
-            repeat(2) { h.repo.sendErrorMessage("failure-$it", "") }
+            repeat(2) { h.repo.sendErrorMessage("failure-${letters(it)}", "") }
             val logs = ShadowLog.getLogs()
             assertEquals(2, logs.size)
             assertEquals(logs[0].msg, logs[1].msg)

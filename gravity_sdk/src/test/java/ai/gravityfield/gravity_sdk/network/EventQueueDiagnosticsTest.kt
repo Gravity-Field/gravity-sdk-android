@@ -129,15 +129,18 @@ class EventQueueDiagnosticsTest {
         } finally { h.close() }
     }
 
-    @Test fun queueDiagnosticsUseTheExistingTenAttemptReportBudget() = runBlocking {
+    @Test fun queueHttpFailuresReportOncePerStatusClassPerLaunch() = runBlocking {
         val h = Harness()
         try {
             repeat(12) { index ->
                 h.report(EventHttpFailure(500 + index))
                 h.joinReports()
             }
-            assertEquals(10, h.reports.size)
-            assertEquals("Budget suppression must not suppress local failures", 12, queueLogs().size)
+            h.report(EventHttpFailure(400)); h.joinReports()
+            h.report(EventHttpFailure(404)); h.joinReports()
+            assertEquals(listOf("HTTP 500", "HTTP 400"),
+                h.reports.map { it.getString("message").substringAfterLast(": ") })
+            assertEquals("Type suppression must not suppress local failures", 14, queueLogs().size)
             assertTrue(h.reports.all { it.getString("uid") == "canonical-uid" })
             assertClean(logs() + h.reports.toString())
         } finally { h.close() }

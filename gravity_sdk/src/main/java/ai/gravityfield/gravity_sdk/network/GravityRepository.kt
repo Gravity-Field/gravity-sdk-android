@@ -377,12 +377,19 @@ internal class GravityRepository(
         failure?.let { throw it }
     }
 
+    /**
+     * Sends one diagnostic report to sdk-sentry, subject to [ErrorReportLimiter]: one report per
+     * type per launch, ten attempts per minute. A network failure, cancellation, 3xx, 408, 429 or 5xx
+     * releases the type for a later retry; any other 4xx keeps it taken.
+     */
     internal suspend fun sendErrorMessage(
         message: String,
         stacktrace: String,
+        level: LogMessageLevel = LogMessageLevel.ERROR,
+        extra: Map<String, String> = emptyMap(),
     ) {
         var permit: ErrorReportLimiter.Permit? = null
-        var successfully = false
+        var outcome = ReportOutcome.RETRYABLE
         try {
             currentCoroutineContext().ensureActive()
             val admitted = errorReportLimiter.begin(message, stacktrace) ?: return
@@ -390,26 +397,37 @@ internal class GravityRepository(
             val current = sessions.reportingUser()
             val logMessage = LogMessage(
                 message = admitted.message,
-                level = LogMessageLevel.ERROR,
+                level = level,
                 sec = section(),
                 uid = current.uid?.takeIf { it.isNotEmpty() } ?: device().id.orEmpty(),
                 ses = current.ses ?: "no-session",
                 sdkVersion = DeviceUtils.getSDKVersion(),
                 platform = DeviceUtils.getPlatformVersion() ?: "",
                 stacktrace = admitted.stacktrace,
+                extra = extra.mapValues { ErrorReportSanitizer.sanitizeText(it.value, 1000) },
             )
             errorReportingClient.post(errorEndpoint()) {
                 expectSuccess = true
                 setBody(json.encodeToJsonElement(logMessage))
             }.body<String>()
-            successfully = true
+            outcome = ReportOutcome.DELIVERED
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ResponseException) {
+            outcome = reportOutcomeFor(e.response.status.value)
+            Logger.e(TAG, "sendErrorMessage failed: ${e.javaClass.simpleName}", sendToBack = false)
         } catch (e: Exception) {
             Logger.e(TAG, "sendErrorMessage failed: ${e.javaClass.simpleName}", sendToBack = false)
         } finally {
-            permit?.let { errorReportLimiter.complete(it, successfully) }
+            permit?.let { errorReportLimiter.complete(it, outcome) }
         }
+    }
+
+    /** sdk-sentry refuses a 4xx (other than 408/429) again on retry, so the type stays taken. */
+    private fun reportOutcomeFor(status: Int): ReportOutcome = when (status) {
+        408, 429 -> ReportOutcome.RETRYABLE
+        in 400..499 -> ReportOutcome.FINAL
+        else -> ReportOutcome.RETRYABLE
     }
 
     internal fun userForRequest(customerUser: User?): User = sessions.userForRequest(customerUser)
