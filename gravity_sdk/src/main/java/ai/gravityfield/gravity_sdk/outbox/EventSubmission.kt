@@ -9,7 +9,15 @@ internal data class EventSubmission(
     fun isCurrent(): Boolean = queue.epoch == epoch
 }
 
-internal data class EventReservation(val id: String, val epoch: Long, val durable: Boolean, val unpersisted: QueuedEvent? = null)
+/**
+ * An entry held for its online send. [unpersisted] is set when it is not on disk; [retryWrite]
+ * when that is because the write failed, so a failed send writes it once more (row 20). A body
+ * over [EventOutbox.MAX_PERSISTED_BODY_BYTES] is never written (row 12).
+ */
+internal data class EventReservation(
+    val id: String, val epoch: Long, val durable: Boolean,
+    val unpersisted: QueuedEvent? = null, val retryWrite: Boolean = false,
+)
 
 internal data class EventOwner(val token: String?, val process: String?, val version: Long)
 

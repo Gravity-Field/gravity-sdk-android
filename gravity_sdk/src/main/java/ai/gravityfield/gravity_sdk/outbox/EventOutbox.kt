@@ -37,7 +37,9 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
  * pause, a successful request or the return to the foreground let the queue send again; a new
  * key, section or route ([onConfigurationChanged]) also ends a configuration or network pause.
  * An online send is one attempt: a server failure is the entry's first attempt and its first
- * server failure time (decision 8), and the queue is not drained right after it.
+ * server failure time (decision 8), and the queue is not drained right after it. A body over
+ * [MAX_PERSISTED_BODY_BYTES] is never written: one online attempt (row 12). An event whose write
+ * failed gets one online attempt and, if the queue would retry that failure, one more write (row 20).
  *
  * [onReport] receives the queue's diagnostics ([QueueReport]); an exception it throws is ignored.
  * A failed delivery is not reported on its own: drops go out as one summary per reason and status
@@ -71,6 +73,9 @@ internal class EventOutbox(
          * not synced its time): creation times are not clamped to it, so entries keep theirs.
          */
         internal const val MIN_PLAUSIBLE_WALL_CLOCK = 1_767_225_600_000L
+
+        /** Longest event body, in UTF-8 bytes, the queue writes to disk (row 12). */
+        internal const val MAX_PERSISTED_BODY_BYTES = 65_536
 
         /** Whether a configuration failure has been reported in this process (decision 2). */
         private val CONFIGURATION_REPORTED = AtomicBoolean()
@@ -126,6 +131,8 @@ internal class EventOutbox(
     // Prune drops (expired, overflow) not reported yet; guarded by [state], sent by [reportDrops].
     // Send drops belong to the pass or online send that made them (a local DropSummary).
     private val pruneDrops = DropSummary()
+    // A body over [MAX_PERSISTED_BODY_BYTES] has been reported (row 12: once per launch).
+    private val tooLargeReported = AtomicBoolean()
 
     internal suspend fun pauseKind(): PauseKind? = state.withLock { pause.kind }
     internal suspend fun pauseRemainingMillis(): Long = state.withLock { pause.remainingMillis() }
@@ -172,7 +179,12 @@ internal class EventOutbox(
         }
     }
 
-    /** Holds a durable entry out of background delivery while the online caller awaits its session. */
+    /**
+     * Holds a durable entry out of background delivery while the online caller awaits its session.
+     * A body over [MAX_PERSISTED_BODY_BYTES] UTF-8 bytes is not written (one [QueueReport.BodyTooLarge]
+     * per launch): it gets one online attempt and nothing more. A failed write also leaves the entry
+     * off disk, for one online attempt and, if that fails, one more write ([sendReserved]).
+     */
     suspend fun reserve(
         body: String, raisedAtMillis: Long, expectedEpoch: Long, owner: EventOwner? = null,
     ): EventReservation? {
@@ -191,6 +203,10 @@ internal class EventOutbox(
     private suspend fun reserveLocked(entry: QueuedEvent, expectedEpoch: Long): EventReservation? =
         state.withLock {
             if (generation != expectedEpoch || !settings().enabled) return@withLock null
+            if (!fitsOnDisk(entry.body)) {
+                if (tooLargeReported.compareAndSet(false, true)) report(QueueReport.BodyTooLarge)
+                return@withLock EventReservation(entry.id, generation, false, entry)
+            }
             fresh.add(entry.id)
             staged = staged + entry
             val durable = persistSafely()
@@ -204,7 +220,7 @@ internal class EventOutbox(
                 entries = entries.filterNot { it.id == entry.id }
                 staged = staged.filterNot { it.id == entry.id }
             }
-            EventReservation(entry.id, generation, durable, entry.takeUnless { durable })
+            EventReservation(entry.id, generation, durable, entry.takeUnless { durable }, retryWrite = !durable)
         }
 
     suspend fun release(reservation: EventReservation) = withContext(NonCancellable + dispatcher) {
@@ -219,14 +235,63 @@ internal class EventOutbox(
 
     private suspend fun sendReservedNow(reservation: EventReservation, body: String, sendDrops: DropSummary): String? {
         reservation.unpersisted?.let { original ->
-            val resolved = ResolvedEvent(original.resolveUser(body, allowAnonymous = true), true)
+            val entry = original.resolveUser(body, allowAnonymous = true)
             if (generation != reservation.epoch) return null
-            val response = sendWithoutQueue(resolved.entry)
-            return response.takeIf { resolved.allowsResponse && generation == reservation.epoch }
+            if (reservation.retryWrite) return sendThenWrite(entry, reservation.epoch, sendDrops)
+            val response = sendWithoutQueue(entry)
+            return response.takeIf { generation == reservation.epoch }
         }
         val resolved = resolveBody(reservation.id, body, reservation.epoch, live = true) ?: return null
         return attempt(resolved.entry, reservation.epoch, sendDrops).body.takeIf { resolved.allowsResponse }
     }
+
+    /**
+     * Row 20: the write of [entry] failed, so it is sent once; a failure the queue would retry
+     * (network, server, `Retry-After`, configuration, local) writes it once more. Once that write
+     * succeeds, the failure counts as the online attempt of a queued entry (pause, attempt,
+     * incident). Otherwise (refused, queue off, too large, second write failed) the failure is
+     * reported as one outside the queue, so it is reported exactly once either way. After a clear
+     * during the send only a TLS or local failure is reported.
+     */
+    private suspend fun sendThenWrite(entry: QueuedEvent, owner: Long, drops: DropSummary): String? {
+        val configuration = configurationGeneration.get()
+        var response: EventDeliveryResponse? = null
+        var error: Exception? = null
+        try {
+            response = send(entry)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure }
+        val failure = classifyEventDelivery(response, error, now())
+            ?: return response?.body?.takeIf { generation == owner }
+        val retried = failure.kind != EventFailureKind.REJECTED && state.withLock { writeAgain(entry, owner) }
+        when {
+            retried -> settle(entry, owner, configuration, response, error, drops, deferred = false)
+            generation == owner -> reportUnqueued(response, error)
+            // Cleared during the send: the answer is ignored, as in [settle]; only a TLS or local
+            // failure, which is about the device, is still reported.
+            failure.tls -> report(QueueReport.Tls)
+            failure.kind == EventFailureKind.LOCAL -> report(QueueReport.LocalFailure(failureDescription(response, error)))
+        }
+        return null
+    }
+
+    /** Writes [entry] once more for [sendThenWrite]; true when it is durable in the queue now. */
+    private fun writeAgain(entry: QueuedEvent, owner: Long): Boolean {
+        if (generation != owner || !settings().enabled) return false
+        if (!fitsOnDisk(entry.body)) {
+            // Binding the user made the body too large (row 12).
+            if (tooLargeReported.compareAndSet(false, true)) report(QueueReport.BodyTooLarge)
+            return false
+        }
+        staged = staged + entry
+        if (persistSafely()) return entries.any { it.id == entry.id }
+        entries = entries.filterNot { it.id == entry.id }
+        staged = staged.filterNot { it.id == entry.id }
+        return false
+    }
+
+    private fun fitsOnDisk(body: String): Boolean =
+        body.length <= MAX_PERSISTED_BODY_BYTES / 3 || body.toByteArray(Charsets.UTF_8).size <= MAX_PERSISTED_BODY_BYTES
 
     private suspend fun resolveBody(id: String, proposed: String, owner: Long, live: Boolean = false): ResolvedEvent? = state.withLock {
         if (generation != owner) return@withLock null
@@ -240,8 +305,12 @@ internal class EventOutbox(
                 !matches -> current // setUser invalidates only this process; restart may still bind.
                 else -> current.copy(body = proposed)
             }
-            if (updated != current) {
-                entries = entries.map { if (it.id == updated.id) updated else it }
+            // Row 12: a body that binding made too large (online or on replay) is sent as bound,
+            // while the disk keeps the original snapshot (which fitted when it was written).
+            val oversized = updated != current && !fitsOnDisk(updated.body)
+            val stored = if (oversized) current else updated
+            if (stored != current) {
+                entries = entries.map { if (it.id == stored.id) stored else it }
                 markDirty(StorageOperation.WRITE)
             }
             if (!persistSafely()) {
@@ -250,7 +319,7 @@ internal class EventOutbox(
                 markDirty(StorageOperation.WRITE)
                 null
             } else entries.firstOrNull { it.id == id }?.let {
-                ResolvedEvent(it, live || known || (matches && !it.finalAnonymous))
+                ResolvedEvent(if (oversized) updated else it, live || known || (matches && !it.finalAnonymous))
             }
         }
     }
@@ -397,6 +466,17 @@ internal class EventOutbox(
         } catch (failure: Exception) {
             error = failure
         }
+        return settle(entry, owner, configuration, response, error, drops, deferred)
+    }
+
+    /**
+     * Applies the outcome of one send of the queued [entry] ([response] or [error]; neither when
+     * nothing went on the wire). [configuration] is [configurationGeneration] before the send.
+     */
+    private suspend fun settle(
+        entry: QueuedEvent, owner: Long, configuration: Long, response: EventDeliveryResponse?, error: Exception?,
+        drops: DropSummary, deferred: Boolean,
+    ): AttemptResult {
         // Row 17: nothing went on the wire (the anonymous event's session could not be prepared).
         val notSent = response == null && error == null
         val failure = if (notSent) null else classifyEventDelivery(response, error, now())
@@ -561,6 +641,11 @@ internal class EventOutbox(
         storageRetryAt = 0
     }
 
+    /**
+     * Reports a storage failure once per failed step until a write succeeds: a write that fails,
+     * then succeeds, then fails again reaches [onReport] twice; the error reporter's type-per-launch
+     * limit still sends one report to sdk-sentry (row 20).
+     */
     private fun storageFailed(error: Exception) {
         storageFailures = (storageFailures + 1).coerceAtMost(30)
         storageRetryAt = now() + backoff(storageFailures)

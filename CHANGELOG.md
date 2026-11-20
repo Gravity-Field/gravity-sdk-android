@@ -20,6 +20,8 @@
 
 - `clearQueue` drops the queued events of every API key and section, not only the current one, while `getPendingDeliveries` still counts the current one; it ends a network or configuration pause but keeps a server or `Retry-After` pause, so events raised afterwards wait for it too, and it leaves a pending visible impression (WRIMP) and its 24-hour campaign protection in place.
 
+- Do not write `/event` bodies over 64 KB (65 536 bytes in UTF-8) to the queue: such an event is sent online once, without retries, with one warning per launch. When the queue file cannot be written, the event is sent online once and, if that fails with a network, server, `Retry-After`, configuration or local error, written once more; a failed write is one error per launch.
+
 ## 1.3.1
 
 - Show one in-app at a time: a modal, fullscreen or bottom sheet is skipped while another SDK modal, fullscreen or bottom sheet is open, as on iOS 1.2.0, and a snackbar is skipped while any SDK in-app is open; a visible snackbar does not block a modal, fullscreen or bottom sheet, and next steps of the open in-app are still shown.

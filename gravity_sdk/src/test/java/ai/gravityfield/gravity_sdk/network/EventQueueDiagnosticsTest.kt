@@ -32,6 +32,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class EventQueueDiagnosticsTest {
+    private companion object {
+        // A set wall clock; entries created now are not expired.
+        const val TIME = EventOutbox.MIN_PLAUSIBLE_WALL_CLOCK + 1_000L
+    }
+
     private var previousReporting = false
     private var previousLevel = LogLevel.NONE
 
@@ -196,6 +201,55 @@ class EventQueueDiagnosticsTest {
         } finally { h.close() }
     }
 
+    @Test fun failedDiskWriteAndOnline503AreOneReportEach() = runBlocking {
+        val h = Harness()
+        try {
+            val queue = h.queue(FailingStore(), now = TIME)
+            repeat(2) { queue.submit(h.entry().body, TIME); h.joinReports() }
+            assertEquals("Each event is sent online once", 2, h.eventPaths.size)
+            assertEquals(0, queue.pendingCount())
+            val messages = h.reports.map { it.getString("message") }
+            assertEquals(messages.toString(), 1, messages.count { it == "[EventQueue] Event queue storage unavailable: write IOException" })
+            assertEquals(messages.toString(), 1, messages.count { it == "[EventQueue] Event delivery failed: HTTP 503" })
+            assertEquals(messages.toString(), 2, h.reports.size)
+            assertEquals("error", h.reports.single { it.getString("message").contains("storage") }.getString("level"))
+            assertClean(logs() + h.reports.toString())
+        } finally { h.close() }
+    }
+
+    @Test fun writeFailingAgainAfterASuccessIsStillOneReport() = runBlocking {
+        val h = Harness()
+        try {
+            val store = ai.gravityfield.gravity_sdk.outbox.MemoryEventQueueStore().apply { failNextWrites = 1 }
+            val queue = h.queue(store, now = TIME)
+            queue.submit(h.entry().body, TIME); h.joinReports() // fails, then the second write succeeds
+            assertEquals(1, queue.pendingCount())
+            store.failWrite = true
+            queue.submit(h.entry().body, TIME); h.joinReports() // fails again
+            val messages = h.reports.map { it.getString("message") }
+            assertEquals(messages.toString(), 1, messages.count { it == "[EventQueue] Event queue storage unavailable: write IOException" })
+            assertEquals(messages.toString(), 1, messages.count { it == "[EventQueue] Event delivery failed: HTTP 503" })
+        } finally { h.close() }
+    }
+
+    @Test fun oversizedBodiesAndTheirOnline503AreOneReportEach() = runBlocking {
+        val h = Harness()
+        try {
+            val store = Store(emptyList())
+            val queue = h.queue(store, now = TIME)
+            val body = """{"user":{"uid":"canonical-uid"},"data":[{"name":"fixture-event","p":"${"я".repeat(33_000)}"}]}"""
+            repeat(2) { queue.submit(body, TIME); h.joinReports() }
+            assertEquals(2, h.eventPaths.size)
+            assertEquals(0, queue.pendingCount())
+            val messages = h.reports.map { it.getString("message") }
+            assertEquals(messages.toString(), 1, messages.count { it == "[EventQueue] Event too large to persist" })
+            assertEquals(messages.toString(), 1, messages.count { it == "[EventQueue] Event delivery failed: HTTP 503" })
+            assertEquals(messages.toString(), 2, h.reports.size)
+            assertEquals("warning", h.reports.single { it.getString("message").contains("too large") }.getString("level"))
+            assertClean(logs() + h.reports.toString())
+        } finally { h.close() }
+    }
+
     /** Local queue logs of any level: the counts stay here even when the report is deduplicated. */
     private fun queueLogs(): List<String> = ShadowLog.getLogs()
         .filter { (it.type == Log.ERROR || it.type == Log.WARN) && it.msg.contains("[EventQueue]") }.map { it.msg }
@@ -208,6 +262,12 @@ class EventQueueDiagnosticsTest {
         for (secret in listOf("URL-SECRET", "AUTH-SECRET", "HTTP-BODY-SECRET")) {
             assertFalse("Diagnostic leaked $secret: $text", text.contains(secret))
         }
+    }
+
+    /** A disk that refuses every write. */
+    private class FailingStore : EventQueueStore {
+        override fun read() = emptyList<QueuedEvent>()
+        override fun write(entries: List<QueuedEvent>) { throw java.io.IOException("No space left on device") }
     }
 
     private class Store(initial: List<QueuedEvent>) : EventQueueStore {
