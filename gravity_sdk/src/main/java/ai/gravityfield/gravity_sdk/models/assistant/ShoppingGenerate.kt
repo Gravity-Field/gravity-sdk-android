@@ -1,14 +1,24 @@
 package ai.gravityfield.gravity_sdk.models.assistant
 
+import ai.gravityfield.gravity_sdk.assistant.text.AssistantMessageFormat
+
 /** Response of `POST /shopping/generate`. Product fields arrive in snake_case. */
 internal data class ShoppingGenerateResponse(
     val threadId: String?,
     val resourceId: String?,
     val assistantMessageId: String?,
+    /** Format of the assistant text in [contents]. */
+    val messageFormat: AssistantMessageFormat,
     val contents: List<ShoppingContent>,
     val suggests: List<String>,
     val events: List<ShoppingEngagementEvent>,
+    /** Server message id, used when [assistantMessageId] is missing. */
+    val messageId: String? = null,
 ) {
+    /** Id of the answer for analytics. */
+    val answerId: String?
+        get() = assistantMessageId?.takeIf { it.isNotBlank() } ?: messageId?.takeIf { it.isNotBlank() }
+
     companion object {
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): ShoppingGenerateResponse {
@@ -19,6 +29,7 @@ internal data class ShoppingGenerateResponse(
                 threadId = json["threadId"] as? String,
                 resourceId = json["resourceId"] as? String,
                 assistantMessageId = json["assistantMessageId"] as? String,
+                messageFormat = AssistantMessageFormat.from(json["messageFormat"] as? String),
                 contents = (response?.get("contents") as? List<Map<String, Any?>>)
                     ?.mapNotNull { ShoppingContent.fromJson(it) }
                     .orEmpty(),
@@ -26,6 +37,7 @@ internal data class ShoppingGenerateResponse(
                     ?.mapNotNull { it as? String }
                     .orEmpty(),
                 events = parseEvents(json["events"]),
+                messageId = json["messageId"] as? String,
             )
         }
     }
@@ -41,10 +53,12 @@ internal sealed interface ShoppingContent {
         val products: List<ShoppingProduct>,
     ) : ShoppingContent
 
+    /** Answer button; [payload] keeps all of its original fields. */
     data class Button(
-        val value: String,
+        val value: String?,
         val action: String,
         val url: String?,
+        val payload: Map<String, Any?>,
     ) : ShoppingContent
 
     companion object {
@@ -62,9 +76,10 @@ internal sealed interface ShoppingContent {
                 )
 
                 "button" -> Button(
-                    value = json["value"] as? String ?: return null,
+                    value = json["value"] as? String,
                     action = json["action"] as? String ?: return null,
                     url = json["url"] as? String,
+                    payload = json,
                 )
 
                 else -> null

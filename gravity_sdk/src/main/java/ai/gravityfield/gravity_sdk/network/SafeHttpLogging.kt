@@ -5,7 +5,7 @@ import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.http.HttpHeaders
 
 /** Logs only request metadata; Ktor's raw logging includes bodies and exception text. */
-internal val SafeHttpDiagnostics = createClientPlugin("SafeHttpDiagnostics") {
+internal val SafeHttpLogging = createClientPlugin("SafeHttpLogging") {
     onRequest { request, _ ->
         Logger.d("HTTP", "${request.method.value} ${ErrorReportSanitizer.sanitizeUrls(request.url.buildString())}")
         if (request.headers[HttpHeaders.Authorization] != null) {

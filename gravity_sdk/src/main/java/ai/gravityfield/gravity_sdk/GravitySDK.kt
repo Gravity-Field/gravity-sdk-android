@@ -1,7 +1,9 @@
 package ai.gravityfield.gravity_sdk
 
 import ai.gravityfield.gravity_sdk.GravitySDK.Companion.initialize
+import ai.gravityfield.gravity_sdk.assistant.AssistantActionPlan
 import ai.gravityfield.gravity_sdk.assistant.AssistantController
+import ai.gravityfield.gravity_sdk.assistant.access.AssistantSecureStorage
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.Action
 import ai.gravityfield.gravity_sdk.models.CampaignContent
@@ -42,6 +44,7 @@ import ai.gravityfield.gravity_sdk.models.assistant.AssistantPrepareResult
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductAction
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductBlockBuilder
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductRef
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantSettings
 import ai.gravityfield.gravity_sdk.models.internal.InlineViewCache
 import ai.gravityfield.gravity_sdk.models.internal.InlineViewCacheStore
 import ai.gravityfield.gravity_sdk.models.internal.ScrollPosition
@@ -241,9 +244,11 @@ class GravitySDK private constructor(
             Logger.configure(logLevel)
             Prefs.initialize(context)
             DeviceUtils.initialize(context)
+            AssistantSecureStorage.initialize(context)
             GravityRepository.sessionManager.initialize()
             _instance?.presentationGate?.reset()
             _instance?.stopDeliveryRuntime()
+            _instance?.resetAssistantForNewUser()
             _instance = GravitySDK(
                 apiKey,
                 section,
@@ -410,7 +415,7 @@ class GravitySDK private constructor(
 
     /** Restores the host window state changed while the assistant is open. */
     private var assistantWindowRestore: (() -> Unit)? = null
-    private val assistantController = AssistantController()
+    private val assistantController = AssistantController(section)
 
     private val repository by lazy { GravityRepository.instance }
     private val contentEventService by lazy { ContentEventService.instance }
@@ -753,9 +758,21 @@ class GravitySDK private constructor(
     }
 
     /**
+     * Sets the assistant settings; required before [prepareAssistant].
+     * Changing the access mode closes the chat and resets the assistant, as a user change does.
+     * Must be called on the main thread.
+     */
+    fun setAssistantSettings(settings: AssistantSettings) {
+        val previous = assistantController.settings
+        assistantController.settings = settings
+        if (previous != null && previous.access != settings.access) resetAssistantForNewUser()
+    }
+
+    /**
      * Loads the assistant start screen for the given page context.
      * Show the assistant entry point only after [AssistantPrepareResult.Ready].
-     * The product block builder and the action handler must be registered beforehand.
+     * Settings, the product block builder and the action handler must be set beforehand.
+     * [timeoutMillis] covers the campaign request, the user id and the access token.
      * Cancelling the calling coroutine throws [CancellationException];
      * [AssistantPrepareResult.Cancelled] means the assistant was reset, for example by an identity change.
      */
@@ -855,10 +872,24 @@ class GravitySDK private constructor(
                 startScreenError = assistantController.startScreenError,
                 state = assistantController.dialogState,
                 productBlockBuilder = assistantController.productBlockBuilder,
-                onSuggestClick = assistantController::sendMessage,
+                copyEnabled = assistantController.copyEnabled,
+                onSuggestClick = assistantController::sendSuggestion,
+                onSuggestShown = assistantController::onSuggestionShown,
+                onAnswerItemShown = assistantController::onAnswerItemShown,
                 onSendMessage = assistantController::sendMessage,
-                onRetry = assistantController::retryLastQuestion,
+                onButtonClick = { itemId ->
+                    performAssistantAction(assistantController.planButtonAction(itemId))
+                },
+                onFeedback = assistantController::rate,
+                onRetry = assistantController::retry,
                 onNewChat = assistantController::startNewChat,
+                showDialogsButton = assistantController.canOpenDialogs,
+                dialogsList = assistantController.dialogsList,
+                listDialog = assistantController.listDialog,
+                onOpenDialogs = assistantController::openDialogs,
+                onCloseDialogs = assistantController::closeDialogs,
+                onSelectDialog = assistantController::selectDialog,
+                onBackToDialogs = assistantController::backToDialogs,
                 onClose = ::dismiss,
             )
         }
@@ -924,7 +955,11 @@ class GravitySDK private constructor(
             return AssistantInteractionResult.NotActionable
         }
 
-        val plan = assistantController.planProductAction(product, action)
+        return performAssistantAction(assistantController.planProductAction(product, action))
+    }
+
+    /** Closes the chat if the plan requires it, then passes the action to the handler once. */
+    private fun performAssistantAction(plan: AssistantActionPlan): AssistantInteractionResult {
         val assistantAction = plan.action ?: return plan.result
 
         if (plan.closeChat) {
@@ -953,6 +988,7 @@ class GravitySDK private constructor(
             assistantController.reset()
             assistantController.productBlockBuilder = null
             assistantController.actionHandler = null
+            assistantController.settings = null
             ioScope.cancel()
             mainScope.cancel()
             presentationLockListener = null

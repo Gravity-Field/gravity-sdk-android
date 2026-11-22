@@ -2,10 +2,18 @@ package ai.gravityfield.gravity_sdk.ui
 
 import ai.gravityfield.gravity_sdk.assistant.AssistantChatItem
 import ai.gravityfield.gravity_sdk.assistant.AssistantDialogState
+import ai.gravityfield.gravity_sdk.assistant.AssistantDialogsList
+import ai.gravityfield.gravity_sdk.assistant.AssistantMessageSource
 import ai.gravityfield.gravity_sdk.assistant.AssistantStartScreen
+import ai.gravityfield.gravity_sdk.assistant.AssistantSuggestion
+import ai.gravityfield.gravity_sdk.assistant.FeedbackStatus
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductBlockBuilder
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductLayout
+import ai.gravityfield.gravity_sdk.models.assistant.ShoppingDialog
+import ai.gravityfield.gravity_sdk.network.AssistantReaction
 import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,11 +45,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,34 +64,44 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
-private val TitleColor = Color(0xFF101828)
-private val SubtitleColor = Color(0xFF667085)
-private val SuggestBackground = Color(0xFFF2F4F7)
+internal val TitleColor = Color(0xFF101828)
+internal val SubtitleColor = Color(0xFF667085)
+internal val SuggestBackground = Color(0xFFF2F4F7)
 private val SuggestTextColor = Color(0xFF344054)
 private val AvatarColor = Color(0xFFFF8A00)
-private val UserBubbleColor = Color(0xFF7F56D9)
+internal val UserBubbleColor = Color(0xFF7F56D9)
 private val AssistantBubbleColor = Color(0xFFF2F4F7)
-private val LoaderColor = Color(0xFFFE7316)
-private val ErrorColor = Color(0xFFB42318)
+internal val LoaderColor = Color(0xFFFE7316)
+internal val ErrorColor = Color(0xFFB42318)
 private val ErrorBubbleColor = Color(0xFFFEE4E2)
 private val RetryIconColor = Color(0xFFF04438)
-private val DividerColor = Color(0xFFEAECF0)
+internal val DividerColor = Color(0xFFEAECF0)
 
-private val ContentPadding = 16.dp
+internal val ContentPadding = 16.dp
 private val ItemSpacing = 12.dp
 
 /** Extra bottom scroll space so the last message does not stick to the system bar. */
@@ -88,10 +109,23 @@ private val BottomScrollExtra = 16.dp
 private val WelcomeAvatarSize = 88.dp
 private val MessageAvatarSize = 28.dp
 
+/** Offset of assistant content from the chat edge: the avatar and the gap after it. */
+private val MessageIndent = MessageAvatarSize + 8.dp
+
+private const val CopiedLabelMillis = 2_000L
+
+private val FeedbackButtonSize = 48.dp
+private val FeedbackIconSize = 27.dp
+
+/** Pulls the rating row closer to the answer than the regular item spacing. */
+private val FeedbackRowLift = 11.dp
+
 /** Fallback loader height used until the chat suggests have been measured. */
 private val LoaderMinHeight = 40.dp
 
 private const val InputMaxLines = 4
+
+private const val INPUT_STATE_KEY = "input"
 
 /**
  * Keyboard padding matching the window mode GravitySDK sets during the chat:
@@ -115,52 +149,162 @@ internal fun GravityAssistantContent(
     startScreenError: String?,
     state: AssistantDialogState,
     productBlockBuilder: AssistantProductBlockBuilder?,
-    onSuggestClick: (String) -> Unit,
+    copyEnabled: Boolean,
+    onSuggestClick: (AssistantSuggestion) -> Unit,
+    onSuggestShown: (AssistantSuggestion) -> Unit,
+    onAnswerItemShown: (String) -> Unit,
     onSendMessage: (String) -> Unit,
+    onButtonClick: (String) -> Unit,
+    onFeedback: (String, AssistantReaction) -> Unit,
     onRetry: () -> Unit,
     onNewChat: () -> Unit,
+    showDialogsButton: Boolean,
+    dialogsList: AssistantDialogsList,
+    listDialog: ShoppingDialog?,
+    onOpenDialogs: () -> Unit,
+    onCloseDialogs: () -> Unit,
+    onSelectDialog: (ShoppingDialog) -> Unit,
+    onBackToDialogs: () -> Unit,
     onClose: () -> Unit,
 ) {
+    // Keeps the chat scroll position and draft while the dialogs list is shown.
+    val chatState = rememberSaveableStateHolder()
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = Color.White,
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .assistantImePadding()
-        ) {
-            AssistantHeader(
-                showNewChat = state.items.isNotEmpty() && startScreen != null,
-                onNewChat = onNewChat,
+        if (dialogsList.isOpen) {
+            AssistantDialogsScreen(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                dialogsList = dialogsList,
+                onSelect = onSelectDialog,
+                onBack = onCloseDialogs,
                 onClose = onClose,
             )
+        } else {
+            AssistantChat(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .assistantImePadding(),
+                chatState = chatState,
+                startScreen = startScreen,
+                isPreparing = isPreparing,
+                startScreenError = startScreenError,
+                state = state,
+                productBlockBuilder = productBlockBuilder,
+                copyEnabled = copyEnabled,
+                onSuggestClick = onSuggestClick,
+                onSuggestShown = onSuggestShown,
+                onAnswerItemShown = onAnswerItemShown,
+                onSendMessage = onSendMessage,
+                onButtonClick = onButtonClick,
+                onFeedback = onFeedback,
+                onRetry = onRetry,
+                onNewChat = onNewChat,
+                showDialogsButton = showDialogsButton,
+                listDialog = listDialog,
+                onOpenDialogs = onOpenDialogs,
+                onBackToDialogs = onBackToDialogs,
+                onClose = onClose,
+            )
+        }
+    }
+}
 
-            AssistantDivider()
+/**
+ * Chat screen: header, start screen or dialog, and the input. A dialog opened from the
+ * list ([listDialog]) shows its title with the way back instead of the chat actions.
+ */
+@Composable
+private fun AssistantChat(
+    modifier: Modifier,
+    chatState: SaveableStateHolder,
+    startScreen: AssistantStartScreen?,
+    isPreparing: Boolean,
+    startScreenError: String?,
+    state: AssistantDialogState,
+    productBlockBuilder: AssistantProductBlockBuilder?,
+    copyEnabled: Boolean,
+    onSuggestClick: (AssistantSuggestion) -> Unit,
+    onSuggestShown: (AssistantSuggestion) -> Unit,
+    onAnswerItemShown: (String) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onButtonClick: (String) -> Unit,
+    onFeedback: (String, AssistantReaction) -> Unit,
+    onRetry: () -> Unit,
+    onNewChat: () -> Unit,
+    showDialogsButton: Boolean,
+    listDialog: ShoppingDialog?,
+    onOpenDialogs: () -> Unit,
+    onBackToDialogs: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val backToDialogs = {
+        focusManager.clearFocus()
+        onBackToDialogs()
+    }
+    BackHandler(enabled = listDialog != null, onBack = backToDialogs)
 
-            if (state.items.isEmpty()) {
+    Column(modifier = modifier) {
+        if (listDialog != null) {
+            BackHeader(
+                title = listDialog.title ?: DIALOG_UNTITLED,
+                onBack = backToDialogs,
+                onClose = onClose,
+            )
+        } else {
+            AssistantHeader(
+                showNewChat = (state.items.isNotEmpty() || state.errorText != null) && startScreen != null,
+                showDialogs = showDialogsButton,
+                onNewChat = onNewChat,
+                onOpenDialogs = {
+                    focusManager.clearFocus()
+                    onOpenDialogs()
+                },
+                onClose = onClose,
+            )
+        }
+
+        AssistantDivider()
+
+        val bodyModifier = Modifier.weight(1f)
+        chatState.SaveableStateProvider(key = state.key) {
+            if (state.items.isEmpty() && state.errorText == null) {
                 AssistantWelcome(
-                    modifier = Modifier.weight(1f),
+                    modifier = bodyModifier,
                     startScreen = startScreen,
-                    isPreparing = isPreparing,
+                    isPreparing = isPreparing || state.isLoadingHistory,
                     errorText = startScreenError,
                     onSuggestClick = onSuggestClick,
+                    onSuggestShown = onSuggestShown,
                 )
             } else {
                 AssistantDialog(
-                    modifier = Modifier.weight(1f),
+                    modifier = bodyModifier,
                     state = state,
                     productBlockBuilder = productBlockBuilder,
+                    copyEnabled = copyEnabled,
                     onSuggestClick = onSuggestClick,
+                    onSuggestShown = onSuggestShown,
+                    onAnswerItemShown = onAnswerItemShown,
+                    onButtonClick = onButtonClick,
+                    onFeedback = onFeedback,
                     onRetry = onRetry,
                 )
             }
+        }
 
-            AssistantDivider()
+        AssistantDivider()
 
+        chatState.SaveableStateProvider(key = INPUT_STATE_KEY) {
             AssistantInput(
                 enabled = !state.isSending &&
+                    !state.isLoadingHistory &&
                     state.errorText == null &&
                     (state.items.isNotEmpty() || startScreen != null),
                 onSend = onSendMessage,
@@ -170,7 +314,7 @@ internal fun GravityAssistantContent(
 }
 
 @Composable
-private fun AssistantDivider() {
+internal fun AssistantDivider() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -182,7 +326,9 @@ private fun AssistantDivider() {
 @Composable
 private fun AssistantHeader(
     showNewChat: Boolean,
+    showDialogs: Boolean,
     onNewChat: () -> Unit,
+    onOpenDialogs: () -> Unit,
     onClose: () -> Unit,
 ) {
     Row(
@@ -201,7 +347,53 @@ private fun AssistantHeader(
             }
         }
 
+        if (showDialogs) {
+            IconButton(onClick = onOpenDialogs) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.List,
+                    contentDescription = "Dialogs",
+                    tint = TitleColor,
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.weight(1f))
+
+        IconButton(onClick = onClose) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Close",
+                tint = TitleColor,
+            )
+        }
+    }
+}
+
+/** Header of a nested screen: back, the screen title and close. */
+@Composable
+internal fun BackHeader(title: String, onBack: () -> Unit, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = TitleColor,
+            )
+        }
+
+        Text(
+            modifier = Modifier.weight(1f),
+            text = title,
+            color = TitleColor,
+            fontSize = 17.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
 
         IconButton(onClick = onClose) {
             Icon(
@@ -219,7 +411,8 @@ private fun AssistantWelcome(
     startScreen: AssistantStartScreen?,
     isPreparing: Boolean,
     errorText: String?,
-    onSuggestClick: (String) -> Unit,
+    onSuggestClick: (AssistantSuggestion) -> Unit,
+    onSuggestShown: (AssistantSuggestion) -> Unit,
 ) {
     if (isPreparing) {
         Box(
@@ -293,8 +486,11 @@ private fun AssistantWelcome(
             AssistantSuggests(
                 modifier = Modifier.padding(top = 24.dp),
                 suggests = startScreen.suggests,
+                source = AssistantMessageSource.QuickQuestion,
+                origin = null,
                 centered = true,
                 onSuggestClick = onSuggestClick,
+                onSuggestShown = onSuggestShown,
             )
         }
     }
@@ -305,7 +501,12 @@ private fun AssistantDialog(
     modifier: Modifier,
     state: AssistantDialogState,
     productBlockBuilder: AssistantProductBlockBuilder?,
-    onSuggestClick: (String) -> Unit,
+    copyEnabled: Boolean,
+    onSuggestClick: (AssistantSuggestion) -> Unit,
+    onSuggestShown: (AssistantSuggestion) -> Unit,
+    onAnswerItemShown: (String) -> Unit,
+    onButtonClick: (String) -> Unit,
+    onFeedback: (String, AssistantReaction) -> Unit,
     onRetry: () -> Unit,
 ) {
     val listState = rememberLazyListState(
@@ -355,11 +556,40 @@ private fun AssistantDialog(
                     textColor = Color.White,
                 )
 
-                is AssistantChatItem.AssistantMessage -> AssistantMessageRow(text = item.text)
+                is AssistantChatItem.AssistantMessage -> AnswerPart(item.id, onAnswerItemShown) {
+                    AssistantMessageRow(
+                        item = item,
+                        copyEnabled = copyEnabled,
+                    )
+                }
 
-                is AssistantChatItem.ProductBlockItem -> ProductBlock(
+                is AssistantChatItem.ProductBlockItem -> AnswerPart(item.id, onAnswerItemShown) {
+                    ProductBlock(
+                        item = item,
+                        productBlockBuilder = productBlockBuilder,
+                    )
+                }
+
+                is AssistantChatItem.ButtonItem -> AnswerPart(item.id, onAnswerItemShown) {
+                    AnswerButton(
+                        label = item.label,
+                        onClick = { onButtonClick(item.id) },
+                    )
+                }
+
+                is AssistantChatItem.FeedbackItem -> FeedbackRow(
                     item = item,
-                    productBlockBuilder = productBlockBuilder,
+                    onFeedback = { reaction -> onFeedback(item.id, reaction) },
+                )
+
+                is AssistantChatItem.Notice -> Text(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ContentPadding),
+                    text = item.text,
+                    color = SubtitleColor,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -414,11 +644,26 @@ private fun AssistantDialog(
                             suggestsHeight = with(density) { size.height.toDp() }
                         },
                     suggests = state.suggests,
+                    source = AssistantMessageSource.QuickReply,
+                    origin = state.items.lastOrNull()?.id,
                     centered = false,
                     onSuggestClick = onSuggestClick,
+                    onSuggestShown = onSuggestShown,
                 )
             }
         }
+    }
+}
+
+/** Part of an answer; reports [itemId] once it is on screen. */
+@Composable
+private fun AnswerPart(
+    itemId: String,
+    onShown: (String) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(modifier = Modifier.onShown(itemId) { onShown(itemId) }) {
+        content()
     }
 }
 
@@ -447,7 +692,10 @@ private fun ProductBlock(
 }
 
 @Composable
-private fun AssistantMessageRow(text: String) {
+private fun AssistantMessageRow(
+    item: AssistantChatItem.AssistantMessage,
+    copyEnabled: Boolean,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -456,16 +704,154 @@ private fun AssistantMessageRow(text: String) {
     ) {
         AssistantAvatar(size = MessageAvatarSize)
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(MessageIndent - MessageAvatarSize))
 
+        Column {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = AssistantBubbleColor,
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    AssistantRichText(
+                        blocks = item.blocks,
+                        style = TextStyle(color = TitleColor, fontSize = 15.sp),
+                    )
+                }
+            }
+
+            val copyText = item.copyText
+            if (copyEnabled && copyText != null) {
+                CopyAction(text = copyText)
+            }
+        }
+    }
+}
+
+/** Copies the answer text; the label confirms the copy for a moment. */
+@Composable
+private fun CopyAction(text: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(CopiedLabelMillis)
+            copied = false
+        }
+    }
+
+    Surface(
+        modifier = Modifier.padding(top = 4.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Transparent,
+        onClick = {
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        },
+    ) {
+        Text(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            text = if (copied) "Скопировано" else "Копировать",
+            color = SubtitleColor,
+            fontSize = 13.sp,
+        )
+    }
+}
+
+/** Like and dislike of an answer; both are locked while sending and after saving. */
+@Composable
+private fun FeedbackRow(
+    item: AssistantChatItem.FeedbackItem,
+    onFeedback: (AssistantReaction) -> Unit,
+) {
+    val enabled = item.status == FeedbackStatus.Idle || item.status == FeedbackStatus.Failed
+
+    Row(
+        modifier = Modifier
+            .liftBy(FeedbackRowLift)
+            .fillMaxWidth()
+            .padding(start = ContentPadding + MessageIndent, end = ContentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FeedbackButton(
+            selected = item.reaction == AssistantReaction.Like,
+            enabled = enabled,
+            contentDescription = "Нравится",
+            onClick = { onFeedback(AssistantReaction.Like) },
+        )
+
+        FeedbackButton(
+            modifier = Modifier.rotate(180f),
+            selected = item.reaction == AssistantReaction.Dislike,
+            enabled = enabled,
+            contentDescription = "Не нравится",
+            onClick = { onFeedback(AssistantReaction.Dislike) },
+        )
+
+        if (item.status == FeedbackStatus.Failed) {
+            Text(
+                modifier = Modifier.padding(start = 8.dp),
+                text = "Не удалось отправить оценку",
+                color = ErrorColor,
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+/** Shifts the content up and shortens its slot by [lift], so the items below move up too. */
+private fun Modifier.liftBy(lift: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val shift = lift.roundToPx().coerceAtMost(placeable.height)
+    layout(placeable.width, placeable.height - shift) {
+        placeable.place(0, -shift)
+    }
+}
+
+@Composable
+private fun FeedbackButton(
+    selected: Boolean,
+    enabled: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.size(FeedbackButtonSize),
+        shape = CircleShape,
+        color = Color.Transparent,
+        enabled = enabled,
+        onClick = onClick,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                modifier = Modifier.size(FeedbackIconSize),
+                imageVector = Icons.Filled.ThumbUp,
+                contentDescription = contentDescription,
+                tint = if (selected) UserBubbleColor else SubtitleColor,
+            )
+        }
+    }
+}
+
+/** Answer button aligned with the assistant messages. */
+@Composable
+private fun AnswerButton(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = ContentPadding + MessageIndent, end = ContentPadding),
+    ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = AssistantBubbleColor,
+            color = Color.White,
+            border = BorderStroke(1.dp, UserBubbleColor),
+            onClick = onClick,
         ) {
             Text(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                text = text,
-                color = TitleColor,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                text = label,
+                color = UserBubbleColor,
                 fontSize = 15.sp,
             )
         }
@@ -474,7 +860,7 @@ private fun AssistantMessageRow(text: String) {
 
 /** Request error bubble with a retry button in place of the avatar. */
 @Composable
-private fun ErrorRow(text: String, onRetry: () -> Unit) {
+internal fun ErrorRow(text: String, onRetry: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -526,7 +912,7 @@ private fun AssistantInput(
     enabled: Boolean,
     onSend: (String) -> Unit,
 ) {
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
     val canSend = enabled && draft.isNotBlank()
 
     val send = {
@@ -642,8 +1028,12 @@ private fun MessageBubble(
 private fun AssistantSuggests(
     modifier: Modifier,
     suggests: List<String>,
+    source: AssistantMessageSource,
+    /** What offered the suggests; suggests of a new origin are reported as shown again. */
+    origin: Any?,
     centered: Boolean,
-    onSuggestClick: (String) -> Unit,
+    onSuggestClick: (AssistantSuggestion) -> Unit,
+    onSuggestShown: (AssistantSuggestion) -> Unit,
 ) {
     FlowRow(
         modifier = modifier.fillMaxWidth(),
@@ -653,11 +1043,13 @@ private fun AssistantSuggests(
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        suggests.forEach { suggest ->
+        suggests.forEachIndexed { index, suggest ->
+            val suggestion = AssistantSuggestion(text = suggest, position = index + 1, source = source)
             Surface(
+                modifier = Modifier.onShown(origin to suggestion) { onSuggestShown(suggestion) },
                 shape = CircleShape,
                 color = SuggestBackground,
-                onClick = { onSuggestClick(suggest) },
+                onClick = { onSuggestClick(suggestion) },
             ) {
                 Text(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

@@ -97,7 +97,7 @@ internal class GravityRepository(
                     requestTimeoutMillis = 5000
                 }
 
-                install(SafeHttpDiagnostics)
+                install(SafeHttpLogging)
             }
         }
     }

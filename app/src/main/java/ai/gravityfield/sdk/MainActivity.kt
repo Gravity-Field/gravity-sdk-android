@@ -21,6 +21,10 @@ import ai.gravityfield.gravity_sdk.models.ProductImpressionEvent
 import ai.gravityfield.gravity_sdk.models.RequestPushEvent
 import ai.gravityfield.gravity_sdk.models.Slot
 import ai.gravityfield.gravity_sdk.models.TrackingEvent
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantAccess
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantResume
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantSettings
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantTrafficType
 import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.ui.GravityInlineCompose
 import ai.gravityfield.gravity_sdk.ui.product_view_builder.LegacyProductViewBuilder
@@ -102,6 +106,15 @@ class MainActivity : ComponentActivity() {
         )
         GravitySDK.instance.setAssistantProductBlockBuilder(AssistantProductBlockBuilderImpl())
         GravitySDK.instance.setAssistantActionHandler(AssistantActionHandlerImpl)
+        GravitySDK.instance.setAssistantSettings(
+            AssistantSettings(
+                access = AssistantAccess.Guest,
+                resume = AssistantResume(enabled = true),
+                dialogsListEnabled = true,
+                copyEnabled = true,
+                trafficType = AssistantTrafficType.Test,
+            )
+        )
 
         enableEdgeToEdge()
         setContent {

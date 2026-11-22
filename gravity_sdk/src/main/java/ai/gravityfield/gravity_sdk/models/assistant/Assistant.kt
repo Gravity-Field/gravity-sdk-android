@@ -30,6 +30,8 @@ data class AssistantError(
     val code: AssistantErrorCode,
     val message: String? = null,
     val httpStatus: Int? = null,
+    /** Error code returned by the Shopping API, if any. */
+    val serverCode: String? = null,
 )
 
 enum class AssistantOpenResult {
