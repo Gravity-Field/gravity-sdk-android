@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.outbox
 
+import ai.gravityfield.gravity_sdk.utils.WallClock
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -63,6 +64,7 @@ internal data class StoreReadIssues(val lost: Int, val futureVersion: Int)
 internal class FileEventQueueStore(
     fileProvider: () -> File,
     private val maxAgeMillis: () -> Long = { 7 * 24 * 60 * 60 * 1000L },
+    private val now: () -> Long = System::currentTimeMillis,
 ) : EventQueueStore {
     constructor(file: File) : this({ file })
     private val file by lazy(fileProvider)
@@ -83,12 +85,21 @@ internal class FileEventQueueStore(
         futureVersion = 0
         // Old API-key/section namespaces cannot be replayed by this instance. Retain
         // recent files for configuration switches, but delete them after delivery TTL.
+        // An unset clock cannot age files; implausible stamps get a full TTL once it is set.
         runCatching {
-            val currentTime = System.currentTimeMillis()
+            val currentTime = now()
+            if (currentTime < WallClock.MIN_PLAUSIBLE_WALL_CLOCK) return@runCatching
+            val own = files()
             file.parentFile?.listFiles()?.filter {
-                it != file && it.isFile && it.name.matches(NAMESPACE_FILE) &&
-                    currentTime - it.lastModified() >= maxAgeMillis()
-            }?.forEach { it.delete() }
+                it.name !in own && it.isFile && it.name.matches(NAMESPACE_FILE)
+            }?.forEach {
+                val modified = it.lastModified()
+                if (modified < WallClock.MIN_PLAUSIBLE_WALL_CLOCK || modified > currentTime) {
+                    it.setLastModified(currentTime)
+                } else if (currentTime - modified >= maxAgeMillis()) {
+                    it.delete()
+                }
+            }
         }
 
         // Only the atomically committed file is authoritative after a process restart.

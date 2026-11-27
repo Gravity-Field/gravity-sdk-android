@@ -20,6 +20,8 @@
 
 - Keep the readable queue entries when others are damaged: a damaged entry or file is skipped, entries written by a newer SDK stay on disk until `clearQueue` removes them, an entry created in the future counts as created now, and one created before the device clock was set counts as created when it is set, so the time sync does not expire it. A failed removal after a successful delivery may resend the event after a restart.
 
+- Keep other API keys' and sections' event queue and WRIMP files while the device clock is unset. Once it is set, a file dated before 2026-01-01 or in the future gets the current time and lives for a full delivery TTL; WRIMP cleanup touches only its namespace file names, including interrupted writes and quarantined files.
+
 - Treat any HTTP 2xx answer to `/event` as a delivery, whatever its body and `Content-Type`: a body that is not readable JSON applies no user, returns no campaigns and is not sent again; an empty answer such as HTTP 204 is a delivery too.
 
 - Send queued `/event` requests at most 5 per second, so `flushQueue` over a full queue of 500 events takes about 100 s. The queue works only while the app process runs, and while no Activity is started its timers stop: a delivery pass stops after the event being sent, `flushQueue` in the background sends one event, and a pause keeps its end through device sleep and goes on when the app returns.

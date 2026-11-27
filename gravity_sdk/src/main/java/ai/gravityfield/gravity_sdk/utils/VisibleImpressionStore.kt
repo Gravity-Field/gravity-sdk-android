@@ -37,6 +37,9 @@ internal class VisibleImpressionStore private constructor(
         const val MAX_ENTRIES = 512
         const val ANONYMOUS_IDENTITY = "uid:"
 
+        /** SHA-256 namespace file, its interrupted write or its quarantined contents. */
+        private val NAMESPACE_FILE = Regex("[a-f0-9]{64}\\.json(\\.tmp|\\.corrupt)?")
+
         fun protectionIdentity(identity: String?): String = when (identity) {
             null, "unidentified" -> ANONYMOUS_IDENTITY
             else -> identity
@@ -60,9 +63,20 @@ internal class VisibleImpressionStore private constructor(
     fun load() = synchronized(diskLock) {
         if (loaded) return@synchronized
         try {
-            file.parentFile?.listFiles()?.filter {
-                it != file && it.isFile && now() - it.lastModified() >= DELIVERY_TTL_MILLIS
-            }?.forEach { it.delete() }
+            val currentTime = now()
+            if (currentTime >= WallClock.MIN_PLAUSIBLE_WALL_CLOCK) {
+                val own = setOf(file.name, file.name + ".tmp", file.name + ".corrupt")
+                file.parentFile?.listFiles()?.filter {
+                    it.name !in own && it.isFile && it.name.matches(NAMESPACE_FILE)
+                }?.forEach {
+                    val modified = it.lastModified()
+                    if (modified < WallClock.MIN_PLAUSIBLE_WALL_CLOCK || modified > currentTime) {
+                        it.setLastModified(currentTime)
+                    } else if (currentTime - modified >= DELIVERY_TTL_MILLIS) {
+                        it.delete()
+                    }
+                }
+            }
         } catch (_: Exception) { }
         var containsLegacyUser = false
         val restored: List<QueuedVisibleImpression> = try {

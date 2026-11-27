@@ -10,6 +10,131 @@ import org.junit.rules.TemporaryFolder
 
 class VisibleImpressionStoreTest {
     @get:Rule val temporary = TemporaryFolder()
+    private val namespaceNow = 1_767_225_600_000L + 30L * 86_400_000L
+
+    @Test fun unsetClockLeavesEveryOtherNamespaceUntouched() {
+        for (clock in listOf(10L * 86_400_000L, 1_767_225_600_000L - 1)) {
+            val directory = temporary.newFolder()
+            val modified = listOf(42_000L, namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS, namespaceNow + 86_400_000L)
+            val files = modified.mapIndexed { index, stamp ->
+                File(directory, ('b' + index).toString().repeat(64) + ".json").apply {
+                    writeText("[]"); assertTrue(setLastModified(stamp))
+                }
+            }
+
+            VisibleImpressionStore(File(directory, "${"a".repeat(64)}.json"), now = { clock })
+
+            files.zip(modified).forEach { (file, stamp) ->
+                assertTrue(file.name, file.exists())
+                assertEquals("No usable clock to restamp ${file.name}", stamp, file.lastModified())
+            }
+        }
+    }
+
+    @Test fun namespaceWrittenBeforeClockSyncGetsAFullTtlFromTheRestamp() {
+        val other = namespaceFile('b', 42_000L)
+        val current = File(temporary.root, "${"a".repeat(64)}.json")
+
+        VisibleImpressionStore(current, now = { namespaceNow })
+
+        assertTrue(other.exists())
+        assertEquals(namespaceNow, other.lastModified())
+        VisibleImpressionStore(current, now = { namespaceNow + VisibleImpressionStore.DELIVERY_TTL_MILLIS - 1 })
+        assertTrue(other.exists())
+        assertEquals("The TTL is not extended on every load", namespaceNow, other.lastModified())
+        VisibleImpressionStore(current, now = { namespaceNow + VisibleImpressionStore.DELIVERY_TTL_MILLIS })
+        assertFalse(other.exists())
+    }
+
+    @Test fun namespaceWithFutureModificationTimeIsRestamped() {
+        val other = namespaceFile('b', namespaceNow + 86_400_000L)
+
+        VisibleImpressionStore(File(temporary.root, "${"a".repeat(64)}.json"), now = { namespaceNow })
+
+        assertTrue(other.exists())
+        assertEquals(namespaceNow, other.lastModified())
+    }
+
+    @Test fun namespaceCleanupStartsAtTheFirstPlausibleClockReading() {
+        val clock = 1_767_225_600_000L
+        val past = namespaceFile('b', clock - 1)
+        val future = namespaceFile('c', clock + 1)
+
+        VisibleImpressionStore(File(temporary.root, "${"a".repeat(64)}.json"), now = { clock })
+
+        for (file in listOf(past, future)) {
+            assertTrue(file.name, file.exists())
+            assertEquals(file.name, clock, file.lastModified())
+        }
+    }
+
+    @Test fun namespaceCleanupKeepsUnrelatedFileNamesAndDirectories() {
+        val old = namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS
+        val unrelated = listOf("notes.txt", "foo.json", "foo.json.tmp", "foo.json.corrupt", "${"b".repeat(63)}.json",
+            "${"B".repeat(64)}.json", "${"b".repeat(64)}.json.bak").map { name ->
+            temporary.newFile(name).apply { writeText("keep"); assertTrue(setLastModified(old)) }
+        }
+        val directory = temporary.newFolder("${"c".repeat(64)}.json").apply { assertTrue(setLastModified(old)) }
+        val expired = namespaceFile('d', old)
+
+        VisibleImpressionStore(File(temporary.root, "${"a".repeat(64)}.json"), now = { namespaceNow })
+
+        (unrelated + directory).forEach { file ->
+            assertTrue(file.name, file.exists())
+            assertEquals(file.name, old, file.lastModified())
+        }
+        assertFalse(expired.exists())
+    }
+
+    @Test fun namespaceCleanupDoesNotRestampUnrelatedFiles() {
+        val unrelated = listOf("notes.txt", "foo.json", "foo.json.tmp", "foo.json.corrupt").map { name ->
+            temporary.newFile(name).apply { writeText("keep"); assertTrue(setLastModified(namespaceNow + 86_400_000L)) }
+        }
+
+        VisibleImpressionStore(File(temporary.root, "${"a".repeat(64)}.json"), now = { namespaceNow })
+
+        unrelated.forEach { file ->
+            assertTrue(file.exists())
+            assertEquals(namespaceNow + 86_400_000L, file.lastModified())
+        }
+    }
+
+    @Test fun otherNamespaceTemporaryAndQuarantinedFilesFollowTheSameTtl() {
+        val old = namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS
+        val expired = listOf(".json.tmp", ".json.corrupt").map { namespaceFile('b', old, it) }
+        val unsynced = listOf(".json.tmp", ".json.corrupt").map { namespaceFile('c', 42_000L, it) }
+
+        VisibleImpressionStore(File(temporary.root, "${"a".repeat(64)}.json"), now = { namespaceNow })
+
+        expired.forEach { assertFalse(it.name, it.exists()) }
+        unsynced.forEach { file ->
+            assertTrue(file.name, file.exists())
+            assertEquals(file.name, namespaceNow, file.lastModified())
+        }
+    }
+
+    @Test fun namespaceCleanupNeverTouchesTheCurrentNamespaceFiles() {
+        for (modified in listOf(42_000L, namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS, namespaceNow + 86_400_000L)) {
+            val directory = temporary.newFolder()
+            val files = listOf(".json", ".json.tmp", ".json.corrupt").map { suffix ->
+                File(directory, "a".repeat(64) + suffix).apply { writeText("[]"); assertTrue(setLastModified(modified)) }
+            }
+
+            assertTrue(VisibleImpressionStore(files.first(), now = { namespaceNow }).all().isEmpty())
+
+            files.forEach { file ->
+                assertTrue(file.name, file.exists())
+                assertEquals(file.name, modified, file.lastModified())
+            }
+        }
+    }
+
+    private fun namespaceFile(hash: Char, modified: Long, suffix: String = ".json"): File =
+        temporary.newFile(hash.toString().repeat(64) + suffix).apply {
+            writeText("[]")
+            assertTrue(setLastModified(modified))
+        }
+
     @Test fun corruptedAndIncompatibleFilesAreQuarantinedAndDoNotCrashStartup() {
         for (payload in listOf("garbage", "[{\"campaignId\":42}]")) {
             val file = File(temporary.root, "queue")
@@ -30,15 +155,12 @@ class VisibleImpressionStoreTest {
         assertEquals(listOf(event), VisibleImpressionStore(file).all())
     }
     @Test fun siblingCleanupRetainsOneDayQueuesAndDeletesOnlySevenDayOldFiles() {
-        val now = System.currentTimeMillis()
-        val oneDay = File(temporary.root, "one-day.json").apply {
-            writeText("[]"); setLastModified(now - VisibleImpressionStore.PROTECTION_MILLIS)
-        }
-        val sevenDays = File(temporary.root, "seven-days.json").apply {
-            writeText("[]"); setLastModified(now - VisibleImpressionStore.DELIVERY_TTL_MILLIS)
-        }
-        VisibleImpressionStore(File(temporary.root, "active.json"), now = { now })
+        val oneDayStamp = namespaceNow - VisibleImpressionStore.PROTECTION_MILLIS
+        val oneDay = namespaceFile('b', oneDayStamp)
+        val sevenDays = namespaceFile('c', namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS)
+        VisibleImpressionStore(File(temporary.root, "${"a".repeat(64)}.json"), now = { namespaceNow })
         assertTrue(oneDay.exists())
+        assertEquals(oneDayStamp, oneDay.lastModified())
         assertFalse(sevenDays.exists())
     }
 

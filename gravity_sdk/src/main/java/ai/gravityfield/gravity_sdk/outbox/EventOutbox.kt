@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.outbox
 
 import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
+import ai.gravityfield.gravity_sdk.utils.WallClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -98,7 +99,7 @@ internal class EventOutbox(
          * not synced its time): creation times are not clamped to it, so entries keep theirs. A
          * creation time before it is restamped with the first clock reading past it.
          */
-        internal const val MIN_PLAUSIBLE_WALL_CLOCK = 1_767_225_600_000L
+        internal const val MIN_PLAUSIBLE_WALL_CLOCK = WallClock.MIN_PLAUSIBLE_WALL_CLOCK
 
         /** Longest event body, in UTF-8 bytes, the queue writes to disk (row 12). */
         internal const val MAX_PERSISTED_BODY_BYTES = 65_536

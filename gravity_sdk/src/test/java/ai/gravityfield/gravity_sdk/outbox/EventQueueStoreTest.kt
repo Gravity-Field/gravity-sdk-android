@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.outbox
 
 import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -17,6 +18,117 @@ class EventQueueStoreTest {
 
     private val future = """{"id":"n","body":"{}","createdAtMillis":1,"v":2,"newField":true}"""
     private val readable = """{"id":"a","body":"{}","createdAtMillis":1}"""
+    private val namespaceNow = 1_767_225_600_000L + 30L * 86_400_000L
+    private val namespaceTtl = 7L * 86_400_000L
+
+    @Test fun unsetClockLeavesEveryOtherNamespaceUntouched() {
+        for (clock in listOf(10L * 86_400_000L, 1_767_225_600_000L - 1)) {
+            val directory = temporary.newFolder()
+            val modified = listOf(42_000L, namespaceNow - namespaceTtl, namespaceNow + 86_400_000L)
+            val files = modified.mapIndexed { index, stamp ->
+                File(directory, ('b' + index).toString().repeat(64) + ".json").apply {
+                    writeText("[]"); assertTrue(setLastModified(stamp))
+                }
+            }
+
+            FileEventQueueStore({ File(directory, "${"a".repeat(64)}.json") }, now = { clock }).read()
+
+            files.zip(modified).forEach { (file, stamp) ->
+                assertTrue(file.name, file.exists())
+                assertEquals("No usable clock to restamp ${file.name}", stamp, file.lastModified())
+            }
+        }
+    }
+
+    @Test fun namespaceWrittenBeforeClockSyncGetsAFullTtlFromTheRestamp() {
+        val current = namespaceFile('a', 42_000L)
+        val other = namespaceFile('b', 42_000L)
+        var clock = namespaceNow
+        val store = FileEventQueueStore({ current }, now = { clock })
+
+        store.read()
+
+        assertTrue(other.exists())
+        assertEquals(namespaceNow, other.lastModified())
+        assertEquals("Reading never restamps the current namespace file", 42_000L, current.lastModified())
+        clock = namespaceNow + namespaceTtl - 1
+        store.read()
+        assertTrue(other.exists())
+        assertEquals("The TTL is not extended on every read", namespaceNow, other.lastModified())
+        clock++
+        store.read()
+        assertFalse(other.exists())
+    }
+
+    @Test fun namespaceWithFutureModificationTimeIsRestamped() {
+        val current = namespaceFile('a', namespaceNow)
+        val other = namespaceFile('b', namespaceNow + 86_400_000L)
+
+        FileEventQueueStore({ current }, now = { namespaceNow }).read()
+
+        assertTrue(other.exists())
+        assertEquals("A future stamp cannot keep a namespace forever", namespaceNow, other.lastModified())
+    }
+
+    @Test fun namespaceCleanupUsesConfiguredTtlAndKeepsRecentModificationTimes() {
+        val ttl = 2L * 86_400_000L
+        val current = namespaceFile('a', namespaceNow)
+        val expired = namespaceFile('b', namespaceNow - ttl)
+        val recent = namespaceFile('c', namespaceNow - ttl + 1)
+
+        FileEventQueueStore({ current }, maxAgeMillis = { ttl }, now = { namespaceNow }).read()
+
+        assertFalse(expired.exists())
+        assertTrue(recent.exists())
+        assertEquals(namespaceNow - ttl + 1, recent.lastModified())
+    }
+
+    @Test fun namespaceCleanupStartsAtTheFirstPlausibleClockReading() {
+        val clock = 1_767_225_600_000L
+        val current = namespaceFile('a', clock)
+        val past = namespaceFile('b', clock - 1)
+        val future = namespaceFile('c', clock + 1)
+
+        FileEventQueueStore({ current }, now = { clock }).read()
+
+        for (file in listOf(past, future)) {
+            assertTrue(file.name, file.exists())
+            assertEquals(file.name, clock, file.lastModified())
+        }
+    }
+
+    @Test fun interruptedOtherNamespaceWritesFollowTheSameTtl() {
+        val current = namespaceFile('a', namespaceNow)
+        val expired = namespaceFile('b', namespaceNow - namespaceTtl, ".json.tmp")
+        val unsynced = namespaceFile('c', 42_000L, ".json.tmp")
+        val future = namespaceFile('d', namespaceNow + 86_400_000L, ".json.tmp")
+
+        FileEventQueueStore({ current }, now = { namespaceNow }).read()
+
+        assertFalse(expired.exists())
+        for (file in listOf(unsynced, future)) {
+            assertTrue(file.name, file.exists())
+            assertEquals(file.name, namespaceNow, file.lastModified())
+        }
+    }
+
+    @Test fun namespaceCleanupNeverTouchesTheCurrentNamespaceFile() {
+        val current = namespaceFile('a', namespaceNow)
+        for (modified in listOf(42_000L, namespaceNow - namespaceTtl, namespaceNow + 86_400_000L)) {
+            assertTrue(current.setLastModified(modified))
+
+            assertTrue(FileEventQueueStore({ current }, now = { namespaceNow }).read().isEmpty())
+
+            assertTrue(current.exists())
+            assertEquals(modified, current.lastModified())
+        }
+    }
+
+    private fun namespaceFile(hash: Char, modified: Long, suffix: String = ".json"): File =
+        temporary.newFile(hash.toString().repeat(64) + suffix).apply {
+            writeText("[]")
+            assertTrue(setLastModified(modified))
+        }
 
     @Test fun badEntriesAreSkippedAndTheRestKept() {
         val f = temporary.newFile("q.json").apply {
