@@ -45,6 +45,9 @@
 - Report `/event` delivery by incident instead of each failed or queued event, also when the queue is disabled or not used: an HTTP 408, 429 or 5xx answer to an online `/event`, or any `Retry-After` pause, is one warning per incident, and retries of queued events are not reported until the event is dropped; a configuration pause is an error, a dropped event (expired, over the limit or out of retries) goes into one summary with the count, and a local failure, a queue storage failure, a failed removal after a delivery, a body over 64 KB and an unreadable 2xx answer are separate report types, without the event body. Each type is reported at most once per launch; an undelivered report can be tried again within the same ten-attempt minute limit.
 
 - Report rejection of an event sent without a queue write as `Event rejected: HTTP ...` (warning). Stored events and failed reserve writes still produce a dropped-entries summary; neither report includes the event body.
+- Show snackbars at the top of the screen, as on Flutter: below a visible action bar or toolbar when the app has one, otherwise below the status bar, 8 dp down and 16 dp from the horizontal safe area, sliding in from the top; swiping up dismisses it. A Compose top app bar is not detected, so the snackbar is placed below the status bar there.
+
+- Honor snackbar `frameUI.params.duration` in seconds, matching the Flutter SDK: four seconds when absent or null, fractions truncated; a non-numeric or non-positive value is reported as a warning and shows the snackbar for four seconds instead of rejecting the content; the duration is extended as recommended by accessibility settings.
 
 ## 1.3.1
 

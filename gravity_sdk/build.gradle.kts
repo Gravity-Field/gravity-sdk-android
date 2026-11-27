@@ -103,6 +103,10 @@ dependencies {
     // Real org.json for JVM tests; android.jar only has stubs
     testImplementation(gravitySdk.org.json)
     testImplementation(gravitySdk.ktor.client.mock)
+    testImplementation(platform(gravitySdk.androidx.compose.bom))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation(gravitySdk.androidx.espresso.core)
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation(platform(gravitySdk.androidx.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.compose.ui:ui-test-manifest")

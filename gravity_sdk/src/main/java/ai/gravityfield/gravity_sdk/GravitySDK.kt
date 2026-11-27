@@ -52,7 +52,13 @@ import ai.gravityfield.gravity_sdk.ui.GravityModalContent
 import ai.gravityfield.gravity_sdk.ui.SnackbarVisibilityDetector
 import ai.gravityfield.gravity_sdk.ui.GravitySnackbarContent1
 import ai.gravityfield.gravity_sdk.ui.GravitySnackbarContent2
+import ai.gravityfield.gravity_sdk.ui.GravitySnackbarOverlay
+import ai.gravityfield.gravity_sdk.ui.GravitySnackbarOverlayState
+import ai.gravityfield.gravity_sdk.ui.GRAVITY_OVERLAY_TAG
+import ai.gravityfield.gravity_sdk.ui.snackbarTopOffsetPx
 import ai.gravityfield.gravity_sdk.ui.hasProductsGrid
+import ai.gravityfield.gravity_sdk.ui.snackbarDurationMillis
+import ai.gravityfield.gravity_sdk.ui.showGravitySnackbar
 import ai.gravityfield.gravity_sdk.ui.LocalModalImpression
 import ai.gravityfield.gravity_sdk.ui.LocalPresentationAnalytics
 import ai.gravityfield.gravity_sdk.ui.PresentationAnalytics
@@ -102,16 +108,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -120,6 +123,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1527,9 +1532,16 @@ class GravitySDK private constructor(
         val template = content.templateSystemName
         if (template == null || template == TemplateSystemName.UNKNOWN) return
 
+        // Apply accessibility's recommendation once for the whole showing, including remounts.
+        var recommendedDurationMillis: Long? = null
+        // Activity recreation remounts this showing; retain the first timer's start.
+        var durationStartedAt: Long? = null
         val originalIdentity = sessions.snapshot()
         var appeared = false
-        fun isCurrent() = GravitySDK.instance === this && sessions.isCurrent(originalIdentity) && !opening.isAbandoned
+        var dismissRequested = false
+        var overlayState: GravitySnackbarOverlayState? = null
+        fun isCurrent() = GravitySDK.instance === this && sessions.isCurrent(originalIdentity) && !opening.isAbandoned &&
+            overlayState?.isDismissed != true
         val dismissController = DismissController()
         val presentation = registerInApp(host, content, campaign, reportClose = { appeared }) { complete ->
             opening.explicitClose()
@@ -1539,7 +1551,14 @@ class GravitySDK private constructor(
             complete(attached)
         }
         fun dismiss() {
-            presentation.close()
+            dismissRequested = true
+            val state = overlayState
+            val activity = host.activity
+            if (state == null || activity == null || activity.isFinishing || activity.isDestroyed) {
+                presentation.close()
+            } else {
+                state.dismiss()
+            }
         }
         fun replace() {
             presentation.replaced = true
@@ -1562,52 +1581,72 @@ class GravitySDK private constructor(
             host = host,
             dismissController = dismissController,
             onBack = ::dismiss,
-            onExternalRemoval = ::dismiss,
+            handleBack = false,
+            onExternalRemoval = { presentation.close() },
             opening = opening,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background {}; presentation.close() },
         ) {
-            val snackbarHostState = remember { SnackbarHostState() }
-            val scope = rememberCoroutineScope()
-            LaunchedEffect(content) {
-                scope.launch {
-                    snackbarHostState.showSnackbar("")
-                    dismiss()
-                }
+            // Capture once per mount: finish the current exit, but never restart it after recreation.
+            val dismissOnMount = remember { dismissRequested }
+            if (dismissOnMount) {
+                LaunchedEffect(Unit) { presentation.close() }
+                return@showOverlay
             }
-            Column(
-                modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Bottom,
+            val state = remember { GravitySnackbarOverlayState() }
+            overlayState = state
+            BackHandler(enabled = !state.isDismissed) { dismiss() }
+            val accessibilityManager = LocalAccessibilityManager.current
+            LaunchedEffect(content) {
+                val durationMillis = recommendedDurationMillis ?: content.snackbarDurationMillis(accessibilityManager)
+                    .also { recommendedDurationMillis = it }
+                val now = SystemClock.elapsedRealtime()
+                val startedAt = durationStartedAt ?: now.also { durationStartedAt = it }
+                val remaining = if (durationMillis == Long.MAX_VALUE) Long.MAX_VALUE else {
+                    (durationMillis - (now - startedAt).coerceAtLeast(0L)).coerceAtLeast(0L)
+                }
+                showGravitySnackbar(state, remaining)
+                presentation.close()
+            }
+            val activity = host.activity ?: return@showOverlay
+            val decorView = activity.window.decorView as ViewGroup
+            val statusBarTopPx = WindowInsets.statusBars.getTop(LocalDensity.current)
+            val view = LocalView.current
+            GravitySnackbarOverlay(
+                state = state,
+                topOffsetPx = {
+                    val location = IntArray(2)
+                    view.getLocationInWindow(location)
+                    snackbarTopOffsetPx(activity, decorView, statusBarTopPx) - location[1]
+                },
+                onSwipeDismiss = ::dismiss,
             ) {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                ) { _ ->
-                    SnackbarVisibilityDetector(
-                        isCurrent = ::isCurrent,
-                        onAppear = {
-                            if (!appeared && isCurrent()) {
-                                appeared = true
-                                contentEventService.sendContentImpression(content, campaign)
-                            }
-                        },
-                        onVisible = {
-                            if (isCurrent() && content.variables?.onVisibleImpression?.action != Action.UNKNOWN) opening.contentFrame(active = true)
-                        },
-                    ) {
-                        when (template) {
-                            TemplateSystemName.SNACKBAR_1 -> GravitySnackbarContent1(
-                                content,
-                                campaign,
-                                onClickCallback
-                            )
-
-                            TemplateSystemName.SNACKBAR_2 -> GravitySnackbarContent2(
-                                content,
-                                campaign,
-                                onClickCallback
-                            )
-
-                            else -> {}
+                SnackbarVisibilityDetector(
+                    isCurrent = ::isCurrent,
+                    onAppear = {
+                        if (!appeared && isCurrent()) {
+                            appeared = true
+                            contentEventService.sendContentImpression(content, campaign)
                         }
+                    },
+                    onVisible = {
+                        if (isCurrent() && content.variables?.onVisibleImpression?.action != Action.UNKNOWN) opening.contentFrame(active = true)
+                    },
+                ) {
+                    when (template) {
+                        TemplateSystemName.SNACKBAR_1 -> GravitySnackbarContent1(
+                            content,
+                            campaign,
+                            onClickCallback
+                        )
+
+                        TemplateSystemName.SNACKBAR_2 -> GravitySnackbarContent2(
+                            content,
+                            campaign,
+                            onClickCallback
+                        )
+
+                        else -> {}
                     }
                 }
             }
@@ -1762,6 +1801,7 @@ class GravitySDK private constructor(
         host: InAppHost,
         dismissController: DismissController = DismissController(),
         onBack: () -> Unit,
+        handleBack: Boolean = true,
         onExternalRemoval: () -> Unit = {},
         opening: ModalImpressionSession? = null,
         onAbandoned: () -> Unit = {},
@@ -1809,11 +1849,12 @@ class GravitySDK private constructor(
             currentRemovalState = removalState
             if (mountId > 1) analytics.remounted()
             val view = ComposeView(activity).apply {
+                tag = GRAVITY_OVERLAY_TAG
                 setContent {
                     val font = remember(fontResId) {
                         if (fontResId != null) FontFamily(Font(fontResId)) else FontFamily.Default
                     }
-                    BackHandler { onBack.invoke() }
+                    BackHandler(enabled = handleBack) { onBack.invoke() }
                     CompositionLocalProvider(
                         LocalAppFont provides font,
                         LocalModalImpression provides opening,

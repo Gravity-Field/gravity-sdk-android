@@ -1,5 +1,7 @@
 package ai.gravityfield.gravity_sdk.models
 
+import ai.gravityfield.gravity_sdk.utils.Logger
+
 data class CampaignContent(
     val contentId: String,
     val templateSystemName: TemplateSystemName?,
@@ -43,7 +45,13 @@ data class CampaignContent(
                         it
                     )
                 } else null
-            )
+            ).also { content ->
+                if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) {
+                    content.variables?.frameUI?.invalidSnackbarDurationType?.let { type ->
+                        Logger.e("FrameUI", "Invalid snackbar duration ($type) for content ${content.contentId}; using 4 s", sendToBack = true)
+                    }
+                }
+            }
         }
     }
 }

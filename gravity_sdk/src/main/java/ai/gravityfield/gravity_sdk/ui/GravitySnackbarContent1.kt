@@ -12,12 +12,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -47,12 +44,6 @@ internal fun GravitySnackbarContent1(
 
     Surface(
         modifier = Modifier
-            .padding(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = WindowInsets.systemBars.asPaddingValues()
-                    .calculateBottomPadding() + 10.dp,
-            )
             .fillMaxWidth()
             .conditional(onClick != null) {
                 clickable(interactionSource = interactionSource, onClick = {

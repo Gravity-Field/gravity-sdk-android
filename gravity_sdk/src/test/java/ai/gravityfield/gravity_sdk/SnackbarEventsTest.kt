@@ -148,7 +148,7 @@ class SnackbarEventsTest {
             h.awaitPath("/impression"); h.awaitPath("/visible"); h.flush()
             assertEquals(1, h.callbacks.count { it is ContentImpressionEvent })
             assertEquals(1, h.callbacks.count { it is ContentVisibleImpressionEvent })
-            h.advanceWithoutDrawing(3500); h.awaitTrackingJobs()
+            h.advanceWithoutDrawing(3500); h.finishAnimations(); h.awaitTrackingJobs()
             assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
             h.awaitPath("/impression"); h.awaitPath("/visible")
         } finally { h.close() }
@@ -241,6 +241,19 @@ class SnackbarEventsTest {
             assertNotNull(h.reserveAgain())
         } finally { h.close() }
     }
+    @Test fun backDuringVisibilityWaitDoesNotQualifyDuringExit() = runBlocking {
+        val h = Harness()
+        try {
+            h.show(); h.drawContent(); h.advanceWithoutDrawing(900)
+            h.context.onBackPressedDispatcher.onBackPressed()
+            h.advanceWithoutDrawing(200)
+            h.awaitTrackingJobs(); h.flush()
+            assertEquals("The exit animation must not extend the visibility interval", 0,
+                h.callbacks.count { it is ContentVisibleImpressionEvent })
+            h.finishAnimations(); h.awaitPath("/close")
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+        } finally { h.close() }
+    }
     @Test fun changingUserDuringVisibilityWaitCannotSendOldWrimp() = runBlocking {
         val h = Harness()
         try {
@@ -265,6 +278,111 @@ class SnackbarEventsTest {
             assertNotNull(h.reserveAgain())
         } finally { h.close() }
     }
+    @Test fun dismissInAppBeforeTimerSendsOneCloseAndNoLaterClose() = runBlocking {
+        val h = Harness()
+        try {
+            val view = h.show(durationSeconds = 10); h.drawContent(); h.awaitPath("/impression")
+            h.advanceWithoutDrawing(5000); h.awaitTrackingJobs(); h.flush()
+            assertNotNull("Configured duration must outlast Material's four-second default", view.parent)
+            assertEquals(0, h.callbacks.count { it is ContentCloseEvent })
+
+            val results = mutableListOf<Boolean>()
+            h.sdk.dismissInApp(h.content.contentId) {
+                assertNull("Completion must follow physical removal", view.parent)
+                results += it
+            }
+            h.flush(); h.awaitPath("/close"); h.awaitTrackingJobs(); h.flush()
+            assertEquals(listOf(true), results)
+            assertFalse(h.isRegistered())
+            h.advanceWithoutDrawing(11_000); h.awaitTrackingJobs(); h.flush()
+            assertNull(view.parent)
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+            h.sdk.dismissInApp(h.content.contentId) { results += it }; h.flush()
+            assertEquals(listOf(true, false), results)
+        } finally { h.close() }
+    }
+
+    @Test fun zeroDurationFallsBackThenClosesWithoutImpressionWhenNeverDrawn() = runBlocking {
+        val h = Harness()
+        try {
+            val view = h.show(durationSeconds = 0)
+            repeat(8) { h.composeWithoutDrawing() }
+            h.advanceWithoutDrawing(3500)
+            assertNotNull("Invalid zero duration must use the four-second fallback", view.parent)
+            h.advanceWithoutDrawing(500)
+            h.finishAnimations()
+            h.awaitTrackingJobs(); h.flush()
+            assertNull("The fallback timeout must remove the overlay without waiting for a draw", view.parent)
+            assertFalse(h.isRegistered())
+            assertEquals(0, h.callbacks.count { it is ContentImpressionEvent || it is ContentVisibleImpressionEvent || it is ContentCloseEvent })
+            assertEquals(0, h.paths.count { it == "/impression" || it == "/visible" || it == "/close" })
+            assertNotNull("An undrawn timeout must release its campaign reservation", h.reserveAgain())
+
+            val next = h.content.copy(contentId = "next-snackbar")
+            val campaign = Campaign(null, listOf(CampaignVariation("next-campaign", "e", "v", "d", listOf(next))))
+            val request = h.sdk.presentationGate.beginRequest("/next", false)
+            val reservation = h.sdk.presentationGate.reserve("next-campaign", request)
+            assertNotNull("Another campaign may reserve after the timeout", reservation)
+            assertTrue(h.sdk.presentationGate.present(requireNotNull(reservation), listOf(next.contentId)) {
+                h.tryShowDirect(content = next, campaign = campaign)
+            })
+            h.sdk.dismissInApp(next.contentId); h.flush()
+        } finally { h.close() }
+    }
+
+    @Test fun closeButtonBeforeTimerSendsOneCloseAndNoLaterClose() = runBlocking {
+        val h = Harness(TemplateSystemName.SNACKBAR_2)
+        try {
+            val view = h.show(durationSeconds = 10); h.drawContent(); h.awaitPath("/impression")
+            h.clickAction(); h.awaitPath("/close"); h.awaitTrackingJobs(); h.flush()
+            assertNull(view.parent)
+            assertFalse(h.isRegistered())
+            h.advanceWithoutDrawing(11_000); h.awaitTrackingJobs(); h.flush()
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+        } finally { h.close() }
+    }
+
+    @Test fun backgroundBeforeTimerSendsOneCloseAndNoLaterClose() = runBlocking {
+        val h = Harness()
+        try {
+            val view = h.show(durationSeconds = 10); h.drawContent(); h.awaitPath("/impression")
+            h.background(); h.awaitPath("/close"); h.awaitTrackingJobs(); h.flush()
+            assertNull(view.parent)
+            assertFalse(h.isRegistered())
+            h.advanceWithoutDrawing(11_000); h.awaitTrackingJobs(); h.flush()
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+        } finally { h.close() }
+    }
+
+    @Test fun configurationRecreationKeepsRemainingSnackbarDuration() = runBlocking {
+        val h = Harness()
+        try {
+            val oldView = h.show(durationSeconds = 10); h.drawContent(); h.awaitPath("/impression")
+            h.advanceWithoutDrawing(6000); h.awaitTrackingJobs()
+            assertNotNull(oldView.parent)
+            h.recreate(); h.drawContent()
+            val restored = h.currentOverlay()
+            assertNotSame(oldView, restored)
+            assertFalse(oldView.isAttachedToWindow)
+            h.advanceWithoutDrawing(3900); h.awaitTrackingJobs(); h.flush()
+            assertNotNull("Rotation must preserve the remaining time", restored.parent)
+            assertEquals(0, h.callbacks.count { it is ContentCloseEvent })
+            h.advanceWithoutDrawing(200); h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+            assertNull("Rotation must not restart the ten-second duration", restored.parent)
+            h.awaitPath("/close")
+            assertFalse(h.isRegistered())
+            assertEquals(1, h.callbacks.count { it is ContentImpressionEvent })
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+            h.advanceWithoutDrawing(11_000); h.awaitTrackingJobs(); h.flush()
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+        } finally { h.close() }
+    }
+
     @Test fun closeActionAndOnCloseSendOneUrlAndOneHostCallback() = runBlocking {
         val h = Harness(TemplateSystemName.SNACKBAR_2)
         try {
@@ -604,7 +722,7 @@ class SnackbarEventsTest {
     @Test fun autoWithoutOnCloseSendsOnlyTheCallbackAndReleasesReservation() = runBlocking {
         val h = Harness(hasOnClose = false)
         try {
-            val view = h.show(); h.drawContent(); h.awaitPath("/impression"); h.advanceWithoutDrawing(5000)
+            val view = h.show(); h.drawContent(); h.awaitPath("/impression"); h.advanceWithoutDrawing(5000); h.finishAnimations()
             h.awaitPath("/visible")
             withTimeout(30_000) {
                 while (h.store.all().isNotEmpty() || h.store.staged().isNotEmpty()) { h.flush(); delay(5) }
@@ -741,10 +859,140 @@ class SnackbarEventsTest {
         } finally { h.close() }
     }
 
+    @Test fun snackbarMovesWhenStatusBarInsetsChange() = runBlocking {
+        val h = Harness()
+        try {
+            h.show(); h.drawContent(); h.finishAnimations()
+            val composeRoot = (h.currentOverlay() as ViewGroup).getChildAt(0)
+            fun inset(top: Int) = android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, top, 0, 0))
+                .setVisible(android.view.WindowInsets.Type.statusBars(), true).build()
+            composeRoot.dispatchApplyWindowInsets(inset(72))
+            h.finishAnimations(); h.drawContent()
+            val gap = 8f * h.context.resources.displayMetrics.density
+            assertEquals(72f + gap, h.snackbarTextBounds().top, 0.5f)
+            composeRoot.dispatchApplyWindowInsets(inset(20))
+            h.finishAnimations(); h.drawContent()
+            assertEquals(20f + gap, h.snackbarTextBounds().top, 0.5f)
+        } finally { h.close() }
+    }
+
+    @Test fun disposedSnackbarTimesOutAndReturnsBackToActivity() = runBlocking {
+        val h = Harness()
+        var activityBacks = 0
+        h.context.onBackPressedDispatcher.addCallback(h.context, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { activityBacks++ }
+        })
+        try {
+            val view = h.show(); h.drawContent()
+            h.sdk.dispose()
+            h.advanceWithoutDrawing(5000); h.finishAnimations()
+            assertNull("Disposal must not strand the full-screen snackbar overlay", view.parent)
+            h.context.onBackPressedDispatcher.onBackPressed()
+            assertEquals("Back must reach the Activity after disposal and timeout", 1, activityBacks)
+        } finally { h.close() }
+    }
+
+    @Test fun disposedSnackbarDuringExitStillRemovesOverlayAndReturnsBack() = runBlocking {
+        val h = Harness()
+        var activityBacks = 0
+        h.context.onBackPressedDispatcher.addCallback(h.context, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { activityBacks++ }
+        })
+        try {
+            val view = h.show(); h.drawContent()
+            h.context.onBackPressedDispatcher.onBackPressed()
+            h.sdk.dispose()
+            h.finishAnimations()
+            assertNull("An exit in progress must finish without the disposed SDK scope", view.parent)
+            h.context.onBackPressedDispatcher.onBackPressed()
+            assertEquals(1, activityBacks)
+        } finally { h.close() }
+    }
+
+    @Test fun secondBackDuringSnackbarExitReachesActivity() = runBlocking {
+        val h = Harness()
+        var activityBacks = 0
+        h.context.onBackPressedDispatcher.addCallback(h.context, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { activityBacks++ }
+        })
+        try {
+            h.show(); h.drawContent()
+            h.context.onBackPressedDispatcher.onBackPressed()
+            h.composeWithoutDrawing()
+            h.context.onBackPressedDispatcher.onBackPressed()
+            assertEquals("The exiting snackbar must release Back", 1, activityBacks)
+            h.finishAnimations()
+        } finally { h.close() }
+    }
+
+    @Test fun recreationDuringSnackbarExitDoesNotReappearOrCloseTwice() = runBlocking {
+        val h = Harness()
+        try {
+            val exitingView = h.show(); h.drawContent(); h.finishAnimations()
+            h.context.onBackPressedDispatcher.onBackPressed()
+            h.composeWithoutDrawing()
+            assertTrue("The original mount must still animate its exit", exitingView.isAttachedToWindow)
+            // Recreate before the 300 ms exit can finish.
+            h.recreate()
+            repeat(8) { h.composeWithoutDrawing() }
+            val decor = h.context.window.decorView as ViewGroup
+            assertFalse("A dismissed snackbar must not remount in the recreated Activity",
+                (0 until decor.childCount).any { decor.getChildAt(it).tag == GRAVITY_OVERLAY_TAG })
+            assertFalse("The closed presentation must release its registry entry", h.isRegistered())
+            h.awaitPath("/close"); h.awaitTrackingJobs(); h.flush()
+            assertEquals(1, h.callbacks.count { it is ContentImpressionEvent })
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+            h.advanceWithoutDrawing(5000); h.finishAnimations(); h.awaitTrackingJobs()
+            assertEquals("The old or remounted timer must not close again", 1,
+                h.callbacks.count { it is ContentCloseEvent })
+        } finally { h.close() }
+    }
+
+    @Test fun snackbarIsAnchoredAtTop() = runBlocking {
+        for (template in listOf(TemplateSystemName.SNACKBAR_1, TemplateSystemName.SNACKBAR_2)) {
+            val h = Harness(template)
+            try {
+                h.show(); h.drawContent()
+                repeat(25) { h.composeWithoutDrawing() }
+                h.drawContent()
+                val bounds = h.snackbarTextBounds()
+                val inset = h.context.window.decorView.rootWindowInsets
+                    ?.getInsets(android.view.WindowInsets.Type.statusBars())?.top ?: 0
+                val density = h.context.resources.displayMetrics.density
+                assertTrue("$template is top anchored", bounds.top < h.context.window.decorView.height / 2)
+                assertEquals("$template status bar plus 8 dp", inset + 8f * density, bounds.top, 0.5f)
+                assertEquals("$template has one 16 dp side margin", 16f * density, bounds.left, 0.5f)
+            } finally { h.close() }
+        }
+    }
+
+    @Test fun dismissDuringEnterAnimationClosesOnce() = runBlocking {
+        val h = Harness()
+        try {
+            val view = h.show()
+            h.drawContent()
+            h.advanceWithoutDrawing(50)
+            val results = mutableListOf<Boolean>()
+            h.sdk.dismissInApp(h.content.contentId) { results += it }
+            h.flush(); h.awaitPath("/close"); h.awaitTrackingJobs()
+            repeat(25) { h.composeWithoutDrawing() }
+            assertEquals(listOf(true), results)
+            assertNull(view.parent)
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+            h.sdk.dismissInApp(h.content.contentId) { results += it }; h.flush()
+            assertEquals(listOf(true, false), results)
+        } finally { h.close() }
+    }
+
     private class Harness(template: TemplateSystemName = TemplateSystemName.SNACKBAR_1, hasOnClose: Boolean = true, unknownActions: Boolean = false, frameUi: Boolean = true, openStep: Boolean = false, delivery: DeliveryMethod = DeliveryMethod.SNACK_BAR, hasVisibleUrl: Boolean = true, closeOnClick: Boolean? = null) {
         private val reporting = GravitySDK.instance.errorReportingEnabled
         private val freshProcess = UserIdTestProcess.start()
-        private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        private val activity = Robolectric.buildActivity(ComponentActivity::class.java).apply {
+            get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        }.setup()
         private val clock = BroadcastFrameClock()
         private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob() + clock)
         private var frameNanos = System.nanoTime()
@@ -770,7 +1018,10 @@ class SnackbarEventsTest {
             sdk.trackView(PageContext(ContextType.OTHER, emptyList(), "/next-screen"), context)
             awaitTrackingJobs(); flush()
         }
-        fun pressBack() = activity.get().onBackPressedDispatcher.onBackPressed()
+        suspend fun pressBack() {
+            activity.get().onBackPressedDispatcher.onBackPressed()
+            if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) finishAnimations()
+        }
         @Volatile var blockVisible = false
         val release = CountDownLatch(1)
         private val server = HeadlessRecordingServer { path, _ ->
@@ -818,12 +1069,12 @@ class SnackbarEventsTest {
             val field = GravitySDK::class.java.getDeclaredField("visibleImpressionStore\$delegate").apply { isAccessible = true }
             return (field.get(sdk) as Lazy<*>).value as VisibleImpressionStore
         }
-        fun tryShow(opening: ModalImpressionSession? = null): Boolean {
+        fun tryShow(opening: ModalImpressionSession? = null, content: CampaignContent = this.content): Boolean {
             if (content.variables?.onClose == null) assertFalse(content.rawVariables.containsKey("onClose"))
             val request = sdk.presentationGate.beginRequest("/snackbar", true)
             val reservation = sdk.presentationGate.reserve(campaignId, request) ?: return false
             return sdk.presentationGate.present(reservation, listOf(content.contentId)) {
-                val shown = tryShowDirect(opening)
+                val shown = tryShowDirect(opening, content = content)
                 if (shown) overlay = (activity.get().window.decorView as ViewGroup).getChildAt(0)
                 shown
             }
@@ -846,8 +1097,14 @@ class SnackbarEventsTest {
             GravitySDK::class.java.getDeclaredMethod("showBackendContent", Activity::class.java,
                 CampaignContent::class.java, Campaign::class.java, Item::class.java, ModalImpressionSession::class.java)
                 .apply { isAccessible = true }.invoke(sdk, activity.get(), content, campaign, null, opening) as Boolean
-        fun show(opening: ModalImpressionSession? = null): View {
-            assertTrue(tryShow(opening)); return requireNotNull(overlay)
+        @Suppress("UNCHECKED_CAST")
+        fun show(opening: ModalImpressionSession? = null, durationSeconds: Number? = null): View {
+            val displayed = if (durationSeconds == null) content else {
+                val frame = content.rawVariables["frameUI"] as Map<String, Any?>
+                content.copy(variables = Variables.fromJson(content.rawVariables + ("frameUI" to
+                    (frame + ("params" to mapOf("duration" to durationSeconds))))))
+            }
+            assertTrue(tryShow(opening, displayed)); return requireNotNull(overlay)
         }
         suspend fun drawContent() {
             repeat(8) { composeWithoutDrawing() }
@@ -865,6 +1122,18 @@ class SnackbarEventsTest {
             repeat(3) { composeWithoutDrawing() }
         }
         fun currentOverlay(): View = (activity.get().window.decorView as ViewGroup).getChildAt(0)
+        fun snackbarTextBounds(): androidx.compose.ui.geometry.Rect {
+            fun nodes(node: androidx.compose.ui.semantics.SemanticsNode): Sequence<androidx.compose.ui.semantics.SemanticsNode> = sequence {
+                yield(node); node.children.forEach { yieldAll(nodes(it)) }
+            }
+            fun roots(view: View): Sequence<androidx.compose.ui.platform.ViewRootForTest> = sequence {
+                if (view is androidx.compose.ui.platform.ViewRootForTest) yield(view)
+                if (view is ViewGroup) repeat(view.childCount) { yieldAll(roots(view.getChildAt(it))) }
+            }
+            return roots(requireNotNull(overlay)).flatMap { nodes(it.semanticsOwner.unmergedRootSemanticsNode) }
+                .single { node -> node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.any { it.text == "Hello" } == true }
+                .boundsInWindow
+        }
         fun openingFor(view: View): ModalImpressionSession? {
             val info = View::class.java.getDeclaredMethod("getListenerInfo").apply { isAccessible = true }.invoke(view)
             val field = info.javaClass.getDeclaredField("mOnAttachStateChangeListeners").apply { isAccessible = true }
@@ -873,7 +1142,7 @@ class SnackbarEventsTest {
                 listener.javaClass.declaredFields.map { it.isAccessible = true; it.get(listener) }
             }.filterIsInstance<ModalImpressionSession>().firstOrNull()
         }
-        fun clickAction(inDialog: Boolean = false): () -> Boolean {
+        suspend fun clickAction(inDialog: Boolean = false): () -> Boolean {
             fun roots(view: View): Sequence<androidx.compose.ui.platform.ViewRootForTest> = sequence {
                 if (view is androidx.compose.ui.platform.ViewRootForTest) yield(view)
                 if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(roots(view.getChildAt(index)))
@@ -890,6 +1159,7 @@ class SnackbarEventsTest {
             val click = requireNotNull(node.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action)
             assertTrue(click.invoke())
             flush()
+            if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) finishAnimations()
             return click
         }
         suspend fun drawModalStep() {
@@ -945,6 +1215,7 @@ class SnackbarEventsTest {
             shadowOf(Looper.getMainLooper()).idleFor(millis, TimeUnit.MILLISECONDS)
             composeWithoutDrawing()
         }
+        suspend fun finishAnimations() { repeat(25) { composeWithoutDrawing() } }
         suspend fun awaitTrackingJobs() {
             withTimeout(30_000) {
                 for ((owner, name) in listOf(ContentEventService.instance to "scope", sdk to "ioScope")) {
@@ -970,6 +1241,7 @@ class SnackbarEventsTest {
             sdk.dispose(); UserIdTestProcess.stop(sdk)
             activity.get().application.unregisterActivityLifecycleCallbacks(compositionHook)
             recomposer.cancel(); scope.cancel()
+            flush()
             if (!activity.get().isDestroyed) activity.pause().stop().destroy()
             server.stop(); GravitySDK.instance.errorReportingEnabled = reporting
         }
