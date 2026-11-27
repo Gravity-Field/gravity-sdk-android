@@ -3,6 +3,7 @@ package ai.gravityfield.gravity_sdk.network
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.session.*
 import ai.gravityfield.gravity_sdk.utils.*
+import android.util.Log
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.defaultRequest
@@ -25,6 +26,40 @@ class ChooseFailureDiagnosticsTest {
     private val logLevel = Logger.logLevel
     @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
     @After fun cleanup() { Logger.errorReportingEnabled = reporting; Logger.configure(logLevel) }
+
+    @Test fun missingCampaignIsLoggedAtInfoForEveryChooseSelection() = runBlocking {
+        val http = HttpClient(MockEngine { respond("BODY-SECRET", HttpStatusCode.NotFound) }) {
+            defaultRequest { contentType(ContentType.Application.Json) }
+            install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
+        }
+        try {
+            val sessions = SessionManager(object : UserIdStorage {
+                override fun read() = "uid"
+                override fun write(uid: String) = Unit
+                override fun remove() = Unit
+            })
+            val repository = GravityRepository(sessions, http, { "section" },
+                { Device("agent", "device", null, null) }, { "https://u:PROXYPASS@local.test/v2" })
+            val page = PageContext(ContextType.OTHER, emptyList(), "test")
+
+            assertNull(repository.chooseByCampaignIdWithDetails("101", Options(), ContentSettings(), pageContext = page))
+            assertNull(repository.chooseBySelectorWithDetails("slot", Options(), ContentSettings(), pageContext = page))
+            assertNull(repository.chooseByGroup("recommendations", Options(), ContentSettings(), pageContext = page))
+
+            val logs = ShadowLog.getLogs()
+            val misses = logs.filter { "HTTP 404" in it.msg }
+            assertEquals(3, misses.size)
+            assertTrue("A missing campaign is informational: $misses", misses.all { it.type == Log.INFO })
+            assertFalse(logs.any { it.type == Log.ERROR })
+            assertEquals(listOf(
+                "[Repository] No campaign for campaignId 101 (HTTP 404)",
+                "[Repository] No campaign for selector slot (HTTP 404)",
+                "[Repository] No campaign for group recommendations (HTTP 404)",
+            ), misses.map { it.msg })
+            assertFalse(logs.toString().contains("BODY-SECRET"))
+            assertFalse(logs.toString().contains("PROXYPASS"))
+        } finally { http.close() }
+    }
 
     @Test fun chooseHttpErrorsDoNotExposeBodyOrProxyCredentials() = runBlocking {
         for (status in listOf(HttpStatusCode.BadRequest, HttpStatusCode.InternalServerError)) {
@@ -50,6 +85,10 @@ class ChooseFailureDiagnosticsTest {
                 assertFalse(diagnostics, diagnostics.contains("PROXYPASS"))
                 assertTrue(logs.all { it.throwable == null })
                 assertTrue(diagnostics.contains("HTTP ${status.value}"))
+                val failures = logs.filter { "HTTP ${status.value}" in it.msg }
+                assertEquals(3, failures.size)
+                assertTrue("Non-404 choose failures stay at error level: $failures", failures.all { it.type == Log.ERROR })
+                assertTrue(logs.none { "No campaign" in it.msg })
             } finally { http.close(); ShadowLog.clear() }
         }
     }

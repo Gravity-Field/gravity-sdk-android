@@ -272,7 +272,7 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e), cause = e)
+            logChooseFailure(e, "campaignId $campaignId")
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
@@ -315,7 +315,7 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e), cause = e)
+            logChooseFailure(e, "selector $selector")
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
@@ -358,12 +358,20 @@ internal class GravityRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ResponseException) {
-            Logger.e(TAG, httpFailure(e), cause = e)
+            logChooseFailure(e, "group $group")
             null
         } catch (e: Exception) {
             // Parser exceptions can contain response bodies and credentials.
             Logger.e(TAG, "chooseByGroup failed: ${e.javaClass.simpleName}", cause = e)
             null
+        }
+    }
+
+    private fun logChooseFailure(error: ResponseException, selection: String) {
+        if (error.response.status.value == 404) {
+            Logger.i(TAG, "No campaign for $selection (HTTP 404)")
+        } else {
+            Logger.e(TAG, httpFailure(error), cause = error)
         }
     }
 
