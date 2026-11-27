@@ -5,6 +5,7 @@ import ai.gravityfield.gravity_sdk.utils.Logger
 import android.os.Looper
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -22,6 +23,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class RepositorySessionWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private lateinit var sdk: GravitySDK
     private lateinit var server: HeadlessRecordingServer
     private val callbacks = CopyOnWriteArrayList<TrackingEvent>()

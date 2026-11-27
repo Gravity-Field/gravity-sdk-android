@@ -131,8 +131,11 @@ GravitySDK.instance.setUser("user-id","session-id")
 GravitySDK.instance.setOptions(
   options = Options(...),
   contentSettings = ContentSettings(...),
+  proxyUrl = null,
 )
 ```
+
+`setOptions()` можно вызвать до `initialize()`; настройки сохраняются при повторном `initialize()`. `null` восстанавливает `options` и `contentSettings` по умолчанию и убирает прокси. Если нужно изменить настройки до первой отправки старых записей очереди, вызовите `setOptions()` перед `initialize()`.
 
 ## Отслеживание и события
 
@@ -274,7 +277,7 @@ override fun onDestroy() {
 
 ## Обработка ошибок
 
-Перед вызовами SDK необходимо убедиться, что он инициализирован. В противном случае будет выброшено исключение:
+Перед вызовами SDK, кроме методов UID и настроек `setOptions`, `offlineQueueSettings`, `isFetchContentOnTrack` и `staleContentTimeoutMillis`, необходимо убедиться, что он инициализирован. В противном случае будет выброшено исключение:
 
 ```
 GravitySDK has not been initialized

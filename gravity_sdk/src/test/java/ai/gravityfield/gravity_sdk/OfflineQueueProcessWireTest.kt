@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -30,6 +31,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueProcessWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val application = RuntimeEnvironment.getApplication() as Application
     private val key = "process-${UUID.randomUUID()}"
     private val section = "process"

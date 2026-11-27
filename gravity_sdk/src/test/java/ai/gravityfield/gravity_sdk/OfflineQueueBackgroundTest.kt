@@ -12,6 +12,7 @@ import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +26,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueBackgroundTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun initializeTakesTheBackgroundAndAnActivityStartBringsTheQueueBack() = runBlocking<Unit> {
         val fixture = Fixture(initialForeground = false)
         try {

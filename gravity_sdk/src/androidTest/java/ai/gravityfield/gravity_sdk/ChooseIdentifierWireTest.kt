@@ -5,6 +5,7 @@ import ai.gravityfield.gravity_sdk.models.PageContext
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -13,6 +14,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ChooseIdentifierWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private lateinit var server: RecordingServer
     private val page = PageContext(ContextType.OTHER, emptyList(), "/choose-wire")
 

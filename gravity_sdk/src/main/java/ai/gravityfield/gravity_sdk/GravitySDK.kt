@@ -63,6 +63,8 @@ import ai.gravityfield.gravity_sdk.utils.InAppPresentation
 import ai.gravityfield.gravity_sdk.utils.InAppPresentationGate
 import ai.gravityfield.gravity_sdk.utils.InAppPresentationRegistry
 import ai.gravityfield.gravity_sdk.utils.LogLevel
+import ai.gravityfield.gravity_sdk.utils.SdkConfiguration
+import ai.gravityfield.gravity_sdk.utils.SdkConfigurationSnapshot
 import ai.gravityfield.gravity_sdk.utils.Logger
 import ai.gravityfield.gravity_sdk.utils.ModalImpressionSession
 import ai.gravityfield.gravity_sdk.utils.PresentationRevision
@@ -268,8 +270,6 @@ class GravitySDK private constructor(
                 inAppPreparation,
                 context.applicationContext,
             )
-            // The route survives initialize, as on Flutter: a re-initialize never bypasses the proxy.
-            sdk.proxyUrl = previous?.proxyUrl
             // Another key or section has its own queue: the old one stops until it comes back.
             if (previous != null && previous.queueFileName != sdk.queueFileName) previous.stopEventQueueLoop()
             _instance = sdk
@@ -303,8 +303,6 @@ class GravitySDK private constructor(
         if (context == null) throw Exception("GravitySDK has not been initialized")
     }
 
-    private var options = Options()
-    private var contentSettings = ContentSettings()
     private val queueFileName = MessageDigest.getInstance("SHA-256")
         .digest((apiKey + "\u0000" + section).toByteArray()).joinToString("") { "%02x".format(it) }
     private val visibleImpressionStore by lazy {
@@ -593,7 +591,7 @@ class GravitySDK private constructor(
         if (newScreen) presentationRevision.invalidate()
         Triple(presentationGate.beginRequest(pageContext.location, newScreen), sessions.snapshot(), presentationRevision.current)
     }
-    internal var proxyUrl: String? = null
+    internal val proxyUrl: String? get() = SdkConfiguration.snapshot.proxyUrl
     internal var notificationPermissionStatus = NotificationPermissionStatus.UNKNOWN
 
     @Volatile
@@ -611,23 +609,25 @@ class GravitySDK private constructor(
     private val mainScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     /**
-     * [proxyUrl] is the route of every request, queued `/event` requests included, and stays
-     * across later [initialize] calls; null drops it. Requests sent between the first [initialize]
-     * and this call go to the Gravity API directly.
+     * Replaces the process configuration, including before and across [initialize] calls.
+     * [proxyUrl] is the route of every request, queued `/event` requests included; null drops it.
+     * Null [options] and [contentSettings] restore their defaults. To configure the first replay
+     * of stored events, call this before [initialize].
      */
     fun setOptions(
         options: Options?,
         contentSettings: ContentSettings?,
         proxyUrl: String?,
     ) {
-        requireInitialized()
-        this.options = options ?: Options()
-        this.contentSettings = contentSettings ?: ContentSettings()
-        this.proxyUrl = proxyUrl
+        SdkConfiguration.update {
+            it.copy(options = options ?: Options(), contentSettings = contentSettings ?: ContentSettings(), proxyUrl = proxyUrl)
+        }
         // Queued events go to the route current when they are sent: a new one may fix what the
         // server refused. Compared with the route the queue saw last, so the same proxyUrl set
         // again (e.g. in every Activity) lifts nothing.
-        if (eventOutbox.routeChanged(proxyUrl)) eventOutbox.onConfigurationChanged()
+        _instance?.eventOutbox?.let { queue ->
+            if (queue.routeChanged(SdkConfiguration.snapshot.proxyUrl)) queue.onConfigurationChanged()
+        }
     }
 
     fun setUser(userId: String, sessionId: String) {
@@ -754,7 +754,7 @@ class GravitySDK private constructor(
         ioScope.launch {
             try {
                 val campaignIdsResponse =
-                    repository.visit(pageContext, options, currentUser) ?: return@launch
+                    repository.visit(pageContext, SdkConfiguration.snapshot.options, currentUser) ?: return@launch
                 handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision)
             } catch (e: CancellationException) {
                 throw e
@@ -777,7 +777,7 @@ class GravitySDK private constructor(
         ioScope.launch(EventDeliveryContext(eventDelivery)) {
             try {
                 val campaignIdsResponse =
-                    repository.event(events, raisedAt, pageContext, options, currentUser) ?: return@launch
+                    repository.event(events, raisedAt, pageContext, SdkConfiguration.snapshot.options, currentUser) ?: return@launch
                 handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision)
             } catch (e: CancellationException) {
                 throw e
@@ -800,7 +800,7 @@ class GravitySDK private constructor(
      */
     suspend fun trackViewNoShow(pageContext: PageContext): GravityDataResponse<ContentResponse>? =
         fetchAfterTracking(pageContext) { snapshot ->
-            repository.visit(pageContext, snapshot.options, snapshot.identity)
+            repository.visit(pageContext, snapshot.config.options, snapshot.identity)
         }
 
     /** Same as [trackViewNoShow], tracking [events] instead of a visit. */
@@ -810,7 +810,7 @@ class GravitySDK private constructor(
     ): GravityDataResponse<ContentResponse>? {
         val raisedAt = Date()
         return fetchAfterTracking(pageContext) { snapshot ->
-            repository.event(events, raisedAt, pageContext, snapshot.options, snapshot.identity)
+            repository.event(events, raisedAt, pageContext, snapshot.config.options, snapshot.identity)
         }
     }
 
@@ -818,8 +818,7 @@ class GravitySDK private constructor(
         val generation: Long,
         val startedAtNanos: Long,
         val identity: SessionManager.Request,
-        val options: Options,
-        val contentSettings: ContentSettings,
+        val config: SdkConfigurationSnapshot,
         val eventDelivery: EventSubmission?,
     )
 
@@ -835,8 +834,9 @@ class GravitySDK private constructor(
     ): GravityDataResponse<ContentResponse>? {
         requireInitialized()
         val snapshot = presentationGate.scoped {
+            val config = SdkConfiguration.snapshot
             HeadlessRequest(headlessGeneration, System.nanoTime(),
-                sessions.snapshot(), options, contentSettings, repository.prepareEventDelivery())
+                sessions.snapshot(), config, repository.prepareEventDelivery())
         }
         return withContext(Dispatchers.IO + EventDeliveryContext(snapshot.eventDelivery)) {
             try {
@@ -849,8 +849,7 @@ class GravitySDK private constructor(
                         campaignId = id.campaignId,
                         pageContext = pageContext,
                         currentUser = snapshot.identity,
-                        requestOptions = snapshot.options,
-                        requestContentSettings = snapshot.contentSettings,
+                        requestConfig = snapshot.config,
                         notifyContentLoaded = false,
                     )
                     if (!canFetchHeadless(snapshot)) return@withContext null
@@ -914,10 +913,11 @@ class GravitySDK private constructor(
     ): GravityDataResponse<ContentResponse>? {
         requireInitialized()
         val identity = sessions.snapshot()
+        val config = SdkConfiguration.snapshot
         val response = repository.chooseBySelectorWithDetails(
             selector = selector,
-            options = options,
-            contentSettings = contentSettings,
+            options = config.options,
+            contentSettings = config.contentSettings,
             identity = identity,
             pageContext = pageContext,
             rules = rules,
@@ -1150,16 +1150,15 @@ class GravitySDK private constructor(
         campaignId: String,
         pageContext: PageContext,
         currentUser: SessionManager.Request,
-        requestOptions: Options = options,
-        requestContentSettings: ContentSettings = contentSettings,
+        requestConfig: SdkConfigurationSnapshot = SdkConfiguration.snapshot,
         notifyContentLoaded: Boolean = true,
         rules: List<RtRule>? = null,
     ): GravityDataResponse<ContentResponse>? {
         requireInitialized()
         val response = repository.chooseByCampaignIdWithDetails(
             campaignId = campaignId,
-            options = requestOptions,
-            contentSettings = requestContentSettings,
+            options = requestConfig.options,
+            contentSettings = requestConfig.contentSettings,
             identity = currentUser,
             pageContext = pageContext,
             rules = rules,
@@ -1187,10 +1186,11 @@ class GravitySDK private constructor(
     ): ContentResponse? {
         requireInitialized()
         val identity = sessions.snapshot()
+        val config = SdkConfiguration.snapshot
         val response = repository.chooseByGroup(
             group = groupSelector,
-            options = options,
-            contentSettings = contentSettings,
+            options = config.options,
+            contentSettings = config.contentSettings,
             identity = identity,
             pageContext = pageContext,
             rules = rules,

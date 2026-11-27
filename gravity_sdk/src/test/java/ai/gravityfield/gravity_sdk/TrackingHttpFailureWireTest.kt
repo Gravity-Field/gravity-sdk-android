@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class TrackingHttpFailureWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val reporting = Logger.errorReportingEnabled
     private val requests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
     private val callbacks = CopyOnWriteArrayList<TrackingEvent>()

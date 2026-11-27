@@ -16,6 +16,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ChooseIdentifierJvmWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val rawBodies = CopyOnWriteArrayList<String>()
     private val bodies = CopyOnWriteArrayList<JSONObject>()
     private lateinit var server: HeadlessRecordingServer

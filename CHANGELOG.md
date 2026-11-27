@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Apply `setOptions` before `initialize`; it previously threw an exception.
+
+- Keep `options`, `contentSettings` and `proxyUrl` across repeated `initialize` calls; `options` and `contentSettings` previously reset to defaults, and `setOptions(..., null)` still drops the proxy.
+
 - Keep `/event` requests that could not be delivered in an offline queue on disk and send them again: up to 500 events per API key and section, each kept for seven days with its original body and the user who raised it, sent to the `proxyUrl` current at send time. The queue resumes on SDK startup, connectivity recovery (including Android 5.0–6.0), a successful online `/visit`, `/choose` or `/event` request (not a queued delivery or a visible impression request) and foreground return, and campaigns from replayed responses are not presented. Delivery is at least once: when the answer to a sent event is lost, the event may reach the server twice.
 
 - Add `offlineQueueSettings` (`OfflineQueueSettings` with `enabled`, `maxEntries` and `maxAgeMillis`; a non-positive limit throws `IllegalArgumentException`), `flushQueue`, `clearQueue` and `getPendingDeliveries`. `flushQueue` sends the queue now and returns when it is empty or a send fails; `clearQueue` drops the queued events of every API key and section; `getPendingDeliveries` counts the events of the current API key and section. A pending visible impression (WRIMP) is neither counted nor cleared and keeps its 24-hour campaign protection.
@@ -13,8 +17,6 @@
 - Honour `Retry-After` on HTTP 429 and 503 from `/event`: the queue waits that long (1 s to 1 h) without counting an attempt. HTTP 401, 403, 404, 407 and redirects pause the whole queue for 1 min, 2 min, 5 min, 15 min, 30 min, then 1 h without dropping or counting events, and an online event stays queued; this pause ends on `flushQueue`, a new `proxyUrl` or `initialize` with another API key or section, not on `initialize` with the same ones. Any other HTTP 4xx except 408, 429 and 499 drops the event without a retry.
 
 - `flushQueue` ends a network, server or configuration pause, keeping the step of its backoff, but not a `Retry-After` pause: then it sends nothing and returns. `clearQueue` ends a network or configuration pause but keeps a server or `Retry-After` pause, so events raised after it wait for that pause too.
-
-- `initialize` keeps the `proxyUrl` set with `setOptions` for all requests; `setOptions(..., null)` drops it.
 
 - Do not write `/event` bodies over 64 KB (65 536 bytes in UTF-8) to the queue: such an event is sent online once, without retries. When the queue file cannot be written, the event is sent online once and, if that fails with a network, server, `Retry-After`, configuration or local error, written once more.
 

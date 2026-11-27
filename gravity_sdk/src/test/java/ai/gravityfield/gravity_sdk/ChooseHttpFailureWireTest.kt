@@ -4,6 +4,7 @@ import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.utils.Logger
 import android.os.Looper
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -18,6 +19,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ChooseHttpFailureWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private lateinit var server: HeadlessRecordingServer
     private lateinit var sdk: GravitySDK
     private val callbacks = CopyOnWriteArrayList<TrackingEvent>()

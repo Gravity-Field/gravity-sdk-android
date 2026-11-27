@@ -15,6 +15,7 @@ import ai.gravityfield.gravity_sdk.models.User
 import ai.gravityfield.gravity_sdk.models.encodeEvents
 import ai.gravityfield.gravity_sdk.prefs.Prefs
 import ai.gravityfield.gravity_sdk.utils.DeviceUtils
+import ai.gravityfield.gravity_sdk.utils.SdkConfiguration
 import ai.gravityfield.gravity_sdk.utils.Logger
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.HttpClient
@@ -77,7 +78,8 @@ internal class GravityRepository(
     suppliedClient: HttpClient? = null,
     private val section: () -> String = { GravitySDK.instance.section },
     private val device: () -> Device = { DeviceUtils.getDevice() },
-    private val endpoint: () -> String = { GravitySDK.instance.proxyUrl ?: BASE_URL },
+    // Request options stay in the request snapshot; the current route is intentionally read at send time.
+    private val endpoint: () -> String = { val config = SdkConfiguration.snapshot; config.proxyUrl ?: BASE_URL },
     private val suppliedErrorClient: HttpClient? = null,
     private val errorReportLimiter: ErrorReportLimiter = ErrorReportLimiter(),
     private val errorEndpoint: () -> String = { "https://sdk-sentry.gravityfield.ai/error" },

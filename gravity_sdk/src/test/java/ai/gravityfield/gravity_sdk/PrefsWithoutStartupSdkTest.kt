@@ -14,6 +14,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +28,8 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [28], instrumentedPackages = ["com.russhwolf.settings"])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PrefsWithoutStartupSdkTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun storedDeviceIdIsPreservedWithoutStartupAcrossReinitialization() = runBlocking<Unit> {
         checkContentRequests(initialDeviceId = "previous-install-device")
     }

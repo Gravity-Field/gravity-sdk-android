@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.UserIdTestProcess
@@ -38,6 +39,8 @@ import java.util.Date
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class SentryReportRulesWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private class Storage(var value: String? = "uid") : UserIdStorage {
         override fun read() = value
         override fun write(uid: String) { value = uid }

@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.outbox.EventOutbox
@@ -15,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -33,6 +35,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class EventResponseTolerantTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val raisedAt = 1_800_000_000_000L
     private val page = PageContext(ContextType.OTHER, emptyList(), "tolerant")
     @Volatile private var eventStatus = 200

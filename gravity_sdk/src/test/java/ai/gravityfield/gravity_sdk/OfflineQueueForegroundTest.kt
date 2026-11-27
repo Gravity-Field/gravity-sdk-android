@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +25,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueForegroundTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun navigationKeepsThePauseAndBackgroundReturnEndsOnlyANetworkPause() = runBlocking<Unit> {
         val fixture = Fixture()
         try {

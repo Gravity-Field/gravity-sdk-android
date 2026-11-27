@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -28,6 +29,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueConfigurationPauseTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val application = RuntimeEnvironment.getApplication() as Application
     private var previousReporting = false
     private val keyA = "config-a-${UUID.randomUUID()}"

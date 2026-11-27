@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.outbox.*
 import ai.gravityfield.gravity_sdk.session.SessionManager
@@ -32,6 +33,8 @@ import org.junit.rules.TemporaryFolder
  * makes the server open a session of its own.
  */
 class ColdStartEventSessionTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @get:Rule val temporary = TemporaryFolder()
     private var reporting = true
 

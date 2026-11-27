@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.session.*
 import ai.gravityfield.gravity_sdk.utils.*
@@ -22,6 +23,8 @@ import org.robolectric.shadows.ShadowLog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ChooseFailureDiagnosticsTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val reporting = Logger.errorReportingEnabled
     private val logLevel = Logger.logLevel
     @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }

@@ -4,6 +4,7 @@ import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.utils.Logger
 import ai.gravityfield.gravity_sdk.utils.VisibleImpressionStore
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,6 +18,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class AnonymousImpressionScopeTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun fastCloseProtectsTheNextAnonymousOpening() = runBlocking<Unit> {
         val release = CountDownLatch(1)
         val server = HeadlessRecordingServer { _, _ ->

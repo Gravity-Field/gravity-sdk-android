@@ -9,6 +9,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,6 +18,8 @@ import java.util.UUID
 /** Queue behaviour that depends on the real Android HTTP stack and process state. */
 @RunWith(AndroidJUnit4::class)
 class OfflineEventQueueDeviceStateTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     /** On the JVM a 401 body breaks Ktor (Content-Length mismatch, LOCAL); on Android it must stay CONFIGURATION. */

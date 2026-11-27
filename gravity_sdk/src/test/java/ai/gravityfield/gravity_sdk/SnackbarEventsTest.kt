@@ -14,6 +14,7 @@ import androidx.compose.runtime.Recomposer
 import androidx.compose.ui.platform.compositionContext
 import androidx.compose.ui.semantics.getOrNull
 import kotlinx.coroutines.*
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +33,8 @@ import java.util.concurrent.TimeUnit
 @LooperMode(LooperMode.Mode.PAUSED)
 @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
 class SnackbarEventsTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun dismissBeforeAppearanceReportsRemovalWithoutImpressionOrClose() = runBlocking {
         val h = Harness()
         try {

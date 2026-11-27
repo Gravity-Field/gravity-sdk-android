@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.session.*
@@ -29,6 +30,8 @@ import java.util.Date
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ErrorReportingWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private class Storage(var value: String? = null) : UserIdStorage {
         override fun read() = value
         override fun write(uid: String) { value = uid }

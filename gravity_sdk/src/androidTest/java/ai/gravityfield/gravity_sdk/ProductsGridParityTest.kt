@@ -30,6 +30,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(AndroidJUnit4::class)
 class ProductsGridParityTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val campaign = Campaign(null, emptyList())
     private val impressions = CopyOnWriteArrayList<String?>()

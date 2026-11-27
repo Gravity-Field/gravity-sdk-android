@@ -7,12 +7,15 @@ import ai.gravityfield.testguard.NetworkGuard
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class NetworkGuardProductionClientDeviceTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun unparsedNetworkHostsCannotFallBackToADirectConnection() {
         for (url in listOf("https://user:not-a-port/path", "https://éxample.test/path")) {
             val denied = NetworkGuard.deniedCount()

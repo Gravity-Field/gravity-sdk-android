@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +35,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueWakeTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun backgroundFlushSendsOneEventAndItsDeliveryWakesNothing() = runBlocking<Unit> {
         val fixture = Fixture(foreground = false)
         try {

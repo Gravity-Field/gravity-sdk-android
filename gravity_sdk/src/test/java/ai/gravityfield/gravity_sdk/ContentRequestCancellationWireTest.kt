@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,6 +29,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ContentRequestCancellationWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val started = CountDownLatch(1)
     private val release = CountDownLatch(1)
     private val page = PageContext(ContextType.OTHER, emptyList(), "/cancellation")

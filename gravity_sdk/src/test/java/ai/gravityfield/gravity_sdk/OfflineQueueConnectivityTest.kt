@@ -5,6 +5,7 @@ import ai.gravityfield.gravity_sdk.utils.Logger
 import android.net.ConnectivityManager
 import android.net.Network
 import kotlinx.coroutines.*
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,6 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineQueueConnectivityTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun networkAvailableImmediatelyResumesNetworkFailureWithoutAnotherRequest() = runBlocking<Unit> {
         val online = AtomicBoolean(false)
         val server = HeadlessRecordingServer { _, _ ->

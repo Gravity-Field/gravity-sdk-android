@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.ui
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.R
@@ -13,6 +14,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Recomposer
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +30,8 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class InlineRulesTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun singleViewReloadsRulesWithoutReusingUnqualifiedCache() = checkRules("single")
     @Test fun listViewReloadsRulesWithoutReusingUnqualifiedCache() = checkRules("list")
 

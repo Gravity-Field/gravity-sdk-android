@@ -10,6 +10,7 @@ import java.net.ServerSocket
 import java.util.concurrent.Executors
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -25,6 +26,8 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class UserIdentitySdkTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private lateinit var sdk: GravitySDK
     @Before fun initialize() {
         val context = RuntimeEnvironment.getApplication()

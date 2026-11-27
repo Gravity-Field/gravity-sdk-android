@@ -5,6 +5,7 @@ import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.utils.Logger
 import ai.gravityfield.testguard.NetworkGuard
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +16,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NetworkGuardProductionClientTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun unparsedNetworkHostsCannotFallBackToADirectConnection() {
         for (url in listOf("https://user:not-a-port/path", "https://éxample.test/path")) {
             val denied = NetworkGuard.deniedCount()

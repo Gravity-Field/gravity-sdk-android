@@ -1,11 +1,13 @@
 package ai.gravityfield.gravity_sdk.outbox
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.utils.Logger
 import io.ktor.http.toHttpDate
 import io.ktor.util.date.GMTDate
 import kotlinx.coroutines.runBlocking
+import org.junit.Rule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,6 +19,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class EventDeliveryFailureTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private fun k(s: Int, ra: List<String> = emptyList()) =
         classifyEventDelivery(EventDeliveryResponse(s, "", ra), null, 0)?.kind
 

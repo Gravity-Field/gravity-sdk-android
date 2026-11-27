@@ -8,6 +8,7 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,6 +20,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class OfflineEventQueueWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun unchangedAnonymousQueueEstablishesSessionForLaterVisit() = runBlocking<Unit> {
         val online = java.util.concurrent.atomic.AtomicBoolean(false)
         val bodies = CopyOnWriteArrayList<Pair<String, JSONObject>>()

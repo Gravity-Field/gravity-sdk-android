@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -36,6 +37,8 @@ import org.robolectric.shadows.ShadowNetwork
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ClearQueueWrimpTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val application = RuntimeEnvironment.getApplication() as Application
     private val json = Json { encodeDefaults = true }
     private var previousReporting = false

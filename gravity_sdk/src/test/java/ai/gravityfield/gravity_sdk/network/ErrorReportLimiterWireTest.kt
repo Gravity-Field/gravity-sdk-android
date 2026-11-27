@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.models.Device
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.session.UserIdStorage
@@ -16,6 +17,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.*
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.After
 import org.junit.Before
@@ -30,6 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ErrorReportLimiterWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     /** Distinct report types: digits would be folded into one type by [ErrorReportLimiter.fingerprintFor]. */
     private fun letters(n: Int) = "${'a' + n / 26}${'a' + n % 26}"
 

@@ -11,6 +11,7 @@ import com.russhwolf.settings.SharedPreferencesSettings
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +26,8 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class CustomUserWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val pageContext = PageContext(type = ContextType.OTHER, data = emptyList(), location = "/custom-user")
     private lateinit var server: RecordingServer
 

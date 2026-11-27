@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.ContextType
 import ai.gravityfield.gravity_sdk.models.CustomEvent
@@ -36,6 +37,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class QueuedEventTransportTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @get:Rule val temporary = TemporaryFolder()
 
     private val body = """{"user":{"uid":"old"},"data":[{"eventTime":"old","flag":false}]}"""

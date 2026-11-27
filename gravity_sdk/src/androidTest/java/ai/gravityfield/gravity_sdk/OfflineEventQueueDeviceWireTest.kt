@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +17,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(AndroidJUnit4::class)
 class OfflineEventQueueDeviceWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun unchangedAnonymousReplaySavesSessionForNextVisit() = runBlocking<Unit> {
         val server = RecordingServer().also { it.eventStatus = 503; it.start() }
         val reporting = Logger.errorReportingEnabled

@@ -24,6 +24,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HeadlessCampaignWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private data class Request(val path: String, val body: JSONObject)
     private val recorded = CopyOnWriteArrayList<Request>()
     private val callbacks = CopyOnWriteArrayList<TrackingEvent>()

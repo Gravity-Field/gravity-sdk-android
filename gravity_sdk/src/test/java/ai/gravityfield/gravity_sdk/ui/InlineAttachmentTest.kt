@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.ui
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.R
 import ai.gravityfield.gravity_sdk.models.ContextType
@@ -13,6 +14,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.runtime.Recomposer
 import kotlinx.coroutines.*
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +33,8 @@ import kotlin.concurrent.thread
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class InlineAttachmentTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun viewReattachmentKeepsInFlightChoose() = checkAttachment(false, false)
     @Test fun listReattachmentKeepsInFlightChoose() = checkAttachment(true, false)
     @Test fun detachedViewWaitsToReloadChangedIdentity() = checkAttachment(false, true)

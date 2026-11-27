@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.outbox
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.*
@@ -29,6 +30,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class EventRetryRuleTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @get:Rule val temporary = TemporaryFolder()
 
     // A set wall clock: before it no first server failure time is recorded.

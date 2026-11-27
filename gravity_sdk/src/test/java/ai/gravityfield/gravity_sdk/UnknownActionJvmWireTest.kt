@@ -3,6 +3,7 @@ package ai.gravityfield.gravity_sdk
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
+import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -18,6 +19,8 @@ import org.junit.Test
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class UnknownActionJvmWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val wasReportingEnabled = Logger.errorReportingEnabled
     @Before fun disableRemoteReports() { Logger.errorReportingEnabled = false }
     @After fun restoreReports() { Logger.errorReportingEnabled = wasReportingEnabled }

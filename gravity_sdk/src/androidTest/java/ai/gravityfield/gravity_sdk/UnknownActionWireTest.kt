@@ -5,6 +5,7 @@ import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.After
@@ -15,6 +16,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class UnknownActionWireTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     private val wasReportingEnabled = Logger.errorReportingEnabled
     @Before fun disableRemoteReports() { Logger.errorReportingEnabled = false }
     @After fun restoreReports() { Logger.errorReportingEnabled = wasReportingEnabled }

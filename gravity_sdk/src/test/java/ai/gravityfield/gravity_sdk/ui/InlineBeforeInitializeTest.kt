@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.ui
 
+import ai.gravityfield.gravity_sdk.SdkConfigurationRule
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.R
 import ai.gravityfield.gravity_sdk.UserIdTestProcess
@@ -21,6 +22,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +36,8 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class InlineBeforeInitializeTest {
+    @get:Rule val sdkConfiguration = SdkConfigurationRule()
+
     @Test fun viewProvidedPageContextBeforeInitializeRequestsContentAfterInitialize() = runBlocking<Unit> {
         assertViewWaitsForInitialize(isList = false)
     }
