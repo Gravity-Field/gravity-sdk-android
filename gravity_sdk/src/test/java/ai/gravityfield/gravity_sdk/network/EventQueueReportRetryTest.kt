@@ -1,0 +1,239 @@
+package ai.gravityfield.gravity_sdk.network
+
+import ai.gravityfield.gravity_sdk.models.ContextType
+import ai.gravityfield.gravity_sdk.models.CustomEvent
+import ai.gravityfield.gravity_sdk.models.Device
+import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
+import ai.gravityfield.gravity_sdk.models.Options
+import ai.gravityfield.gravity_sdk.models.PageContext
+import ai.gravityfield.gravity_sdk.outbox.EventOutbox
+import ai.gravityfield.gravity_sdk.outbox.EventSubmission
+import ai.gravityfield.gravity_sdk.outbox.MemoryEventQueueStore
+import ai.gravityfield.gravity_sdk.outbox.QueuedEvent
+import ai.gravityfield.gravity_sdk.session.SessionManager
+import ai.gravityfield.gravity_sdk.session.UserIdStorage
+import ai.gravityfield.gravity_sdk.utils.Logger
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.defaultRequest
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import java.util.Date
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Real queue/repository/limiter paths, with both HTTP endpoints served in memory. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class EventQueueReportRetryTest {
+    private companion object {
+        const val TIME = 1_800_000_000_000L
+        const val PAUSE = "[EventQueue] Event queue paused: HTTP 401"
+        const val REFUSED = "[EventQueue] Event delivery refused by configuration: HTTP 401"
+        const val TOO_LARGE = "[EventQueue] Event too large to persist"
+        const val UNREADABLE = "[EventQueue] Event response unreadable"
+    }
+
+    private val fixtures = mutableListOf<Harness>()
+    private val previousReporting = Logger.errorReportingEnabled
+    private val previousTarget = Logger.reportTarget
+
+    @Before fun setup() { Logger.errorReportingEnabled = true }
+
+    @After fun cleanup() = runBlocking {
+        settleReports()
+        Logger.errorReportingEnabled = previousReporting
+        Logger.reportTarget = previousTarget
+        fixtures.forEach { it.close() }
+    }
+
+    @Test fun configurationPauseRetriesAfter503UntilDelivered() = runBlocking {
+        val h = harness(retryFirst = true)
+        val queue = h.queue(MemoryEventQueueStore(listOf(h.entry())))
+        h.eventStatus = 401
+
+        for (expected in listOf(1, 2, 2)) {
+            queue.flush()
+            settleReports()
+            assertEquals(expected, h.count(PAUSE))
+        }
+        assertEquals(List(2) { PAUSE }, h.messages())
+        assertEquals(1, queue.pendingCount())
+    }
+
+    @Test fun successfulConfigurationPauseIsReportedOncePerLaunch() = runBlocking {
+        val h = harness()
+        val queue = h.queue(MemoryEventQueueStore(listOf(h.entry())))
+        for (status in listOf(401, 401, 403)) {
+            h.eventStatus = status
+            queue.flush()
+            settleReports()
+        }
+        assertEquals("Other 4xx statuses keep the delivered fingerprint", listOf(PAUSE), h.messages())
+    }
+
+    @Test fun configurationRefusalRetriesAfter503WithoutTheQueue() = runBlocking {
+        val h = harness(retryFirst = true)
+        val queue = h.queue(settings = OfflineQueueSettings(enabled = false))
+        h.eventStatus = 401
+        for (expected in listOf(1, 2, 2)) {
+            queue.submit("{}", TIME)
+            settleReports()
+            assertEquals(expected, h.count(REFUSED))
+        }
+        assertEquals(List(2) { REFUSED }, h.messages())
+        assertNull(queue.pauseKind())
+    }
+
+    @Test fun oversizedBodyRetriesAfter503UntilDelivered() = runBlocking {
+        val h = harness(retryFirst = true)
+        val queue = h.queue()
+        for (expected in listOf(1, 2, 2)) {
+            queue.submit("x".repeat(65_537), TIME)
+            settleReports()
+            assertEquals(expected, h.count(TOO_LARGE))
+        }
+        assertEquals(List(2) { TOO_LARGE }, h.messages())
+        assertEquals(0, queue.pendingCount())
+    }
+
+    @Test fun oversizedBindingRetriesAfter503UntilDelivered() = runBlocking {
+        val h = harness(retryFirst = true)
+        val store = MemoryEventQueueStore()
+        val queue = h.queue(store)
+        h.eventStatus = 503
+        val bound = """{"user":{"uid":"${"u".repeat(65_537)}"},"data":[]}"""
+        for (expected in listOf(1, 2, 2)) {
+            store.failNextWrites = 1
+            val reservation = requireNotNull(queue.reserve("""{"user":{},"data":[]}""", TIME, queue.epoch))
+            try { queue.sendReserved(reservation, bound) } finally { queue.release(reservation) }
+            settleReports()
+            assertEquals(expected, h.count(TOO_LARGE))
+        }
+        assertEquals(0, queue.pendingCount())
+    }
+
+    @Test fun unreadableOnlineAndDeferredResponsesShareRetryAndDeliveredType() = runBlocking {
+        for (deferredFirst in listOf(false, true)) {
+            val h = harness(retryFirst = true)
+            for ((index, deferred) in listOf(deferredFirst, !deferredFirst, deferredFirst).withIndex()) {
+                h.unreadableResponse(deferred)
+                settleReports()
+                assertEquals(if (index == 0) 1 else 2, h.count(UNREADABLE))
+            }
+            assertEquals(List(2) { UNREADABLE }, h.messages())
+        }
+    }
+
+    @Test fun reportsRejectedByMinuteBudgetRetryAfterTheWindowExpires() = runBlocking {
+        val h = harness()
+        repeat(10) { h.repo.sendErrorMessage("[Fixture] budget-${'a' + it}", "") }
+        assertEquals(10, h.messages().size)
+        val configurationQueue = h.queue(MemoryEventQueueStore(listOf(h.entry())))
+        val largeQueue = h.queue()
+        suspend fun reportEachType() {
+            h.eventStatus = 401
+            configurationQueue.flush()
+            h.eventStatus = 200
+            largeQueue.submit("x".repeat(65_537), TIME)
+            h.unreadableResponse(deferred = h.tick >= 60_000L)
+            settleReports()
+        }
+
+        reportEachType()
+        assertEquals("Rejected reports do not spend more attempts", 10, h.messages().size)
+        h.tick = 59_999L
+        reportEachType()
+        assertEquals(10, h.messages().size)
+        h.tick = 60_000L
+        reportEachType()
+        assertEquals(13, h.messages().size)
+        assertEquals(setOf(PAUSE, TOO_LARGE, UNREADABLE), h.messages().drop(10).toSet())
+        reportEachType()
+        assertEquals("Successful retries stay deduplicated for the launch", 13, h.messages().size)
+    }
+
+    private fun harness(retryFirst: Boolean = false) = Harness(retryFirst).also { fixtures += it }
+
+    /** Join real Logger sends, including hidden parser reports, before asserting absence or retry. */
+    private suspend fun settleReports() {
+        val field = Logger::class.java.getDeclaredField("ioScope").apply { isAccessible = true }
+        val scope = field.get(Logger) as CoroutineScope
+        withTimeout(10_000) { requireNotNull(scope.coroutineContext[Job]).children.toList().joinAll() }
+    }
+
+    private class Harness(retryFirst: Boolean) {
+        var tick = 0L
+        var eventStatus = 200
+        var eventBody = ""
+        private val reports = CopyOnWriteArrayList<JSONObject>()
+        private val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/error") {
+                val payload = JSONObject((request.body as TextContent).text)
+                reports += payload
+                val status = if (retryFirst && count(payload.getString("message")) == 1) 503 else 200
+                respond("{}", HttpStatusCode.fromValue(status))
+            } else {
+                check(request.url.encodedPath == "/event")
+                respond(eventBody, HttpStatusCode.fromValue(eventStatus))
+            }
+        }) {
+            defaultRequest { contentType(ContentType.Application.Json) }
+            install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
+        }
+        private val sessions = SessionManager(object : UserIdStorage {
+            override fun read() = "uid"
+            override fun write(uid: String) = Unit
+            override fun remove() = Unit
+        })
+        val repo = GravityRepository(sessions, http, { "section" }, { Device("agent", "device", null, null) },
+            { "https://local.test" }, suppliedErrorClient = http,
+            errorReportLimiter = ErrorReportLimiter(now = { tick }), errorEndpoint = { "https://local.test/error" })
+
+        init { Logger.reportTarget = { repo } }
+
+        fun entry() = QueuedEvent(body = """{"user":{"uid":"uid"},"data":[]}""", createdAtMillis = TIME)
+        fun queue(store: MemoryEventQueueStore = MemoryEventQueueStore(), settings: OfflineQueueSettings = OfflineQueueSettings()) =
+            EventOutbox(store, { settings }, { repo.sendQueuedEvent(it, "key") }, now = { TIME },
+                onReport = { repo.reportEventQueue(it) }, replay = { entry, resolve -> repo.sendDeferredEvent(entry, "key", resolve) },
+                retryClock = { tick }, jitter = { 0.5 })
+
+        suspend fun unreadableResponse(deferred: Boolean) {
+            eventStatus = 200
+            eventBody = if (deferred) "not JSON" else "<html>"
+            if (deferred) {
+                val queue = queue(MemoryEventQueueStore(listOf(entry())))
+                queue.flush()
+                assertEquals(0, queue.pendingCount())
+            } else {
+                val queue = queue()
+                val page = PageContext(ContextType.OTHER, emptyList(), "retry")
+                assertNull(repo.eventWithQueue(listOf(CustomEvent("fixture", "fixture")), Date(TIME), page,
+                    Options(), sessions.snapshot(), EventSubmission(queue, queue.epoch, "section")))
+                assertEquals(0, queue.pendingCount())
+            }
+        }
+
+        fun messages(): List<String> = reports.map { it.getString("message") }
+        fun count(message: String) = messages().count { it == message }
+        fun close() { http.close() }
+    }
+}

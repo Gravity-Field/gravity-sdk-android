@@ -156,9 +156,6 @@ internal class GravityRepository(
         classDiscriminatorMode = ClassDiscriminatorMode.NONE
     }
 
-    // One [QueueReport.UnreadableResponse] per launch: the SDK's repository lives as long as the process.
-    private val unreadableResponseReported = java.util.concurrent.atomic.AtomicBoolean()
-
     private val usesSdkEventQueue = suppliedClient == null && sessions === sessionManager
     private val client = suppliedClient ?: createHttpClient(json, auth = true)
     private val errorReportingClient by lazy { suppliedErrorClient ?: createHttpClient(json, auth = false) }
@@ -497,8 +494,9 @@ internal class GravityRepository(
     /**
      * Logs [report] locally and sends it to sdk-sentry under the report rules. The message is
      * stable (`[EventQueue] ...`): counts and the Retry-After delay go to `extra`, and an HTTP
-     * status in the message counts as its class, so a report is one type per launch however
-     * many entries or which status it covers. Returns the background send, or null.
+     * status in the message counts as its class, whatever the entries or statuses it covers.
+     * The delivery limiter holds delivered types for the launch and permits undelivered retries.
+     * Returns the background send, or null.
      */
     internal fun reportEventQueue(report: QueueReport): kotlinx.coroutines.Job? {
         val warning = LogMessageLevel.WARNING
@@ -578,15 +576,16 @@ internal class GravityRepository(
     /**
      * The answer to a delivered `/event` (any 2xx, whatever its Content-Type), or null when its
      * body is empty or cannot be read (not JSON, not an object, fields of the wrong type). An
-     * unreadable body is still a delivery: it sends one [QueueReport.UnreadableResponse] per launch
-     * and nothing else. Neither the body nor anything read from it goes into the report.
+     * unreadable body is still a delivery: it reports [QueueReport.UnreadableResponse] under the
+     * delivery limiter and nothing else. Neither the body nor anything read from it goes into
+     * the report.
      */
     private fun readEventAnswer(body: String): CampaignIdsResponse? {
         if (body.isBlank()) return null
         return try {
             parseCampaignIdsResponse(body)
         } catch (_: Exception) {
-            if (unreadableResponseReported.compareAndSet(false, true)) reportEventQueue(QueueReport.UnreadableResponse)
+            reportEventQueue(QueueReport.UnreadableResponse)
             null
         }
     }

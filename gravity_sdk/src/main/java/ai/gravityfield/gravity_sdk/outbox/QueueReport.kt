@@ -15,9 +15,9 @@ internal enum class StorageOperation { WRITE, DELETE }
 
 /**
  * A diagnostic of the `/event` queue. The queue does not report each failed delivery: drops are
- * summarized once per pass ([Dropped]), and every other report is one type per launch under
- * the error reporter's limit. Reports carry no event data, response bodies or exception text:
- * only statuses, counts and exception class names.
+ * summarized once per pass ([Dropped]), and the error reporter limits each type per launch,
+ * allowing undelivered reports to retry. Reports carry no event data, response bodies or
+ * exception text: only statuses, counts and exception class names.
  */
 internal sealed class QueueReport {
     /**
@@ -40,8 +40,8 @@ internal sealed class QueueReport {
 
     /**
      * The server refused the SDK's configuration for an event sent without the queue (queue
-     * disabled, entry not durable): nothing is paused. Shares the once-per-launch flag with
-     * [ConfigurationPause].
+     * disabled, entry not durable): nothing is paused. Its diagnostic type is separate from
+     * [ConfigurationPause] under the error reporter's delivery limiter.
      */
     data class ConfigurationRefused(val status: Int) : QueueReport()
 
@@ -54,7 +54,7 @@ internal sealed class QueueReport {
     /** Stored entries could not be read: [lost] damaged, [futureVersion] of a newer schema. */
     data class Unreadable(val lost: Int, val futureVersion: Int) : QueueReport()
 
-    /** A 2xx answer to a queued event could not be parsed. */
+    /** A 2xx answer to an online or queued event could not be parsed. */
     object UnreadableResponse : QueueReport()
 
     /** An event body over the persistence limit went out without the queue. */

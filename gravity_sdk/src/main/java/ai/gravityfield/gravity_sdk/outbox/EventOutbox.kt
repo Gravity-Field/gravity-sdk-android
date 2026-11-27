@@ -19,7 +19,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class ResolvedEvent(val entry: QueuedEvent, val allowsResponse: Boolean)
@@ -50,8 +49,8 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
  * A failed delivery is not reported on its own: drops go out as one summary per reason and status
  * for each pass (and for each online send), and a network failure is never reported. An online
  * server failure, or any `Retry-After`, opens an incident with one [QueueReport.ServerIncident];
- * the incident ends with the next delivery from the queue. A configuration pause is reported
- * once per launch ([configurationReported] is the process's flag).
+ * the incident ends with the next delivery from the queue. Other diagnostics reach the error
+ * reporter each time; its delivery limiter deduplicates types and permits undelivered retries.
  *
  * Pace (row 19): the sends of one pass start at least [paceMillis] apart on [retryClock], so a
  * backlog goes out at most 5 per second; an online send is not paced. The wait is [sleep], not a
@@ -80,7 +79,6 @@ internal class EventOutbox(
     private val replay: suspend (QueuedEvent, suspend (String) -> QueuedEvent?) -> EventDeliveryResponse? = { entry, _ -> send(entry) },
     private val retryClock: () -> Long = { System.nanoTime() / 1_000_000 },
     jitter: () -> Double = { kotlin.random.Random.nextDouble() },
-    private val configurationReported: AtomicBoolean = CONFIGURATION_REPORTED,
     private val paceMillis: Long = 200L,
     /** The pacing wait (row 19); tests make it elapse at once without touching pauses. */
     private val sleep: suspend (Long) -> Unit = { delay(it) },
@@ -104,8 +102,6 @@ internal class EventOutbox(
         /** Longest event body, in UTF-8 bytes, the queue writes to disk (row 12). */
         internal const val MAX_PERSISTED_BODY_BYTES = 65_536
 
-        /** Whether a configuration failure has been reported in this process (decision 2). */
-        private val CONFIGURATION_REPORTED = AtomicBoolean()
         private val outboxes = mutableMapOf<String, EventOutbox>()
         @Synchronized fun open(key: String, create: () -> EventOutbox): EventOutbox = outboxes.getOrPut(key, create)
 
@@ -166,8 +162,6 @@ internal class EventOutbox(
     // Prune drops (expired, overflow) not reported yet; guarded by [state], sent by [reportDrops].
     // Send drops belong to the pass or online send that made them (a local DropSummary).
     private val pruneDrops = DropSummary()
-    // A body over [MAX_PERSISTED_BODY_BYTES] has been reported (row 12: once per launch).
-    private val tooLargeReported = AtomicBoolean()
 
     internal suspend fun pauseKind(): PauseKind? = state.withLock { pause.kind }
     internal suspend fun pauseRemainingMillis(): Long = state.withLock { pause.remainingMillis() }
@@ -278,8 +272,8 @@ internal class EventOutbox(
 
     /**
      * Holds a durable entry out of background delivery while the online caller awaits its session.
-     * A body over [MAX_PERSISTED_BODY_BYTES] UTF-8 bytes is not written (one [QueueReport.BodyTooLarge]
-     * per launch): it gets one online attempt and nothing more. A failed write also leaves the entry
+     * A body over [MAX_PERSISTED_BODY_BYTES] UTF-8 bytes is not written ([QueueReport.BodyTooLarge]):
+     * it gets one online attempt and nothing more. A failed write also leaves the entry
      * off disk, for one online attempt and, if that fails, one more write ([sendReserved]).
      */
     suspend fun reserve(
@@ -301,7 +295,7 @@ internal class EventOutbox(
         state.withLock {
             if (generation != expectedEpoch || !queueEnabled()) return@withLock null
             if (!fitsOnDisk(entry.body)) {
-                if (tooLargeReported.compareAndSet(false, true)) report(QueueReport.BodyTooLarge)
+                report(QueueReport.BodyTooLarge)
                 return@withLock EventReservation(entry.id, generation, false, entry)
             }
             fresh.add(entry.id)
@@ -377,7 +371,7 @@ internal class EventOutbox(
         if (generation != owner || !queueEnabled()) return false
         if (!fitsOnDisk(entry.body)) {
             // Binding the user made the body too large (row 12).
-            if (tooLargeReported.compareAndSet(false, true)) report(QueueReport.BodyTooLarge)
+            report(QueueReport.BodyTooLarge)
             return false
         }
         staged = staged + entry
@@ -523,7 +517,7 @@ internal class EventOutbox(
                 report(QueueReport.ServerIncident(failure.status, failure.retryAfterMillis))
             // Nothing is paused without the queue: the report says the setup was refused.
             EventFailureKind.CONFIGURATION ->
-                if (configurationReported.compareAndSet(false, true)) report(QueueReport.ConfigurationRefused(failure.status ?: 0))
+                report(QueueReport.ConfigurationRefused(failure.status ?: 0))
             EventFailureKind.REJECTED -> report(QueueReport.Dropped(DropReason.REJECTED, 1, failure.status))
             EventFailureKind.LOCAL -> report(QueueReport.LocalFailure(failureDescription(response, error)))
         }
@@ -668,7 +662,7 @@ internal class EventOutbox(
                     // at once (the pass goes on; an online entry is released to the woken queue).
                     if (configurationGeneration.get() != configuration) return@withLock AttemptResult(stop = !deferred)
                     pause.configuration()
-                    if (pause.kind == PauseKind.CONFIGURATION && configurationReported.compareAndSet(false, true)) {
+                    if (pause.kind == PauseKind.CONFIGURATION) {
                         incident = QueueReport.ConfigurationPause(failure.status ?: 0)
                     }
                     AttemptResult(stop = true)
@@ -746,6 +740,8 @@ internal class EventOutbox(
             entries = store.read()
             loaded = true
             store.takeReadIssues()?.takeIf { it.lost > 0 }?.let {
+                // This one-time load diagnostic has no later trigger: if delivery fails or is
+                // rate-limited, the report is lost.
                 report(QueueReport.Unreadable(it.lost, it.futureVersion))
                 markDirty(StorageOperation.WRITE)
             }

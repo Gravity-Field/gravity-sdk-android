@@ -228,7 +228,7 @@ class EventOutboxTest {
             val failures = mutableListOf<QueueReport>()
             val stored = Store()
             val queue = EventOutbox(stored, { OfflineQueueSettings() }, { EventDeliveryResponse(status, "private error") },
-                onReport = { failures += it }, configurationReported = java.util.concurrent.atomic.AtomicBoolean())
+                onReport = { failures += it })
             assertNull(queue.submit(body, System.currentTimeMillis()))
             assertEquals(1, queue.pendingCount())
             assertEquals("HTTP $status", kind, queue.pauseKind())

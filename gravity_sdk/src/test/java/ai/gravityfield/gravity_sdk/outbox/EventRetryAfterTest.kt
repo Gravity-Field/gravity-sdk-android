@@ -8,7 +8,6 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -93,14 +92,13 @@ class EventRetryAfterTest {
         assertTrue(store.entries.all { it.attempts == 0 && it.firstServerFailureAtMillis == null })
     }
 
-    @Test fun configurationReportIsOncePerLaunch() = runBlocking {
+    @Test fun configurationFailuresReachTheReporterAcrossPausesAndNamespaces() = runBlocking {
         var tick = 0L
         var answer = status(401)
         val reports = mutableListOf<QueueReport>()
-        val launch = AtomicBoolean()
         val store = MemoryEventQueueStore(listOf(queued("a", createdAt = clock)))
         val q = EventOutbox(store, { OfflineQueueSettings() }, { answer }, now = { clock },
-            onReport = { reports += it }, retryClock = { tick }, jitter = { 0.5 }, configurationReported = launch)
+            onReport = { reports += it }, retryClock = { tick }, jitter = { 0.5 })
         q.flush(force = false)
         tick += q.pauseRemainingMillis()
         answer = status(403)
@@ -108,12 +106,13 @@ class EventRetryAfterTest {
         tick += q.pauseRemainingMillis()
         answer = ok(); q.flush(force = false)
         answer = status(404); q.submit("online", clock)
-        // The flag is the process's: another namespace's queue does not report it again either.
+        // Each namespace forwards its diagnostic; the delivery limiter owns type suppression.
         val other = EventOutbox(MemoryEventQueueStore(listOf(queued("x", createdAt = clock))), { OfflineQueueSettings() }, { status(407) },
-            now = { clock }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 }, configurationReported = launch)
+            now = { clock }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
         other.flush(force = false)
         assertEquals(PauseKind.CONFIGURATION, other.pauseKind())
-        assertEquals(listOf<QueueReport>(QueueReport.ConfigurationPause(401)), reports)
+        assertEquals(listOf<QueueReport>(QueueReport.ConfigurationPause(401), QueueReport.ConfigurationPause(403),
+            QueueReport.ConfigurationPause(404), QueueReport.ConfigurationPause(407)), reports)
     }
 
     @Test fun flushLiftsServerAndConfigurationButKeepsStep() = runBlocking {
@@ -145,7 +144,7 @@ class EventRetryAfterTest {
         val reports = mutableListOf<QueueReport>()
         val store = MemoryEventQueueStore()
         val q = EventOutbox(store, { OfflineQueueSettings() }, { status(404) }, now = { clock },
-            onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 }, configurationReported = AtomicBoolean())
+            onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
         assertNull(q.submit("online", clock))
         assertEquals(1, q.pendingCount())
         assertEquals(0, store.entries.single().attempts)
@@ -160,7 +159,7 @@ class EventRetryAfterTest {
             var answer = first
             val store = MemoryEventQueueStore(listOf(queued("queued", createdAt = clock)))
             val q = EventOutbox(store, { OfflineQueueSettings() }, { answer }, now = { clock },
-                onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 }, configurationReported = AtomicBoolean())
+                onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
             q.flush(force = false)
             val kind = q.pauseKind()
             val left = q.pauseRemainingMillis()
@@ -182,8 +181,7 @@ class EventRetryAfterTest {
         val q = EventOutbox(store, { OfflineQueueSettings() }, {
             sends++
             if (sends == 1) { entered.complete(Unit); release.await(); status(401) } else ok()
-        }, now = { clock }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 },
-            configurationReported = AtomicBoolean())
+        }, now = { clock }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
         val pass = async(Dispatchers.IO) { q.flush(force = false) }
         withTimeout(10_000) { entered.await() }
         q.onConfigurationChanged()
@@ -202,8 +200,7 @@ class EventRetryAfterTest {
         val store = MemoryEventQueueStore()
         val q = EventOutbox(store, { OfflineQueueSettings() }, {
             entered.complete(Unit); release.await(); status(401)
-        }, now = { clock }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 },
-            configurationReported = AtomicBoolean())
+        }, now = { clock }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
         val online = async(Dispatchers.IO) { q.submit("online", clock) }
         withTimeout(10_000) { entered.await() }
         q.onConfigurationChanged()
@@ -218,7 +215,7 @@ class EventRetryAfterTest {
         for ((answer, lifted) in listOf(status(401) to true, status(499) to true, status(503) to false, status(429, listOf("60")) to false)) {
             var sends = 0
             val q = EventOutbox(MemoryEventQueueStore(listOf(queued("a", createdAt = clock))), { OfflineQueueSettings() }, { sends++; answer },
-                now = { clock }, retryClock = { 0L }, jitter = { 0.5 }, configurationReported = AtomicBoolean())
+                now = { clock }, retryClock = { 0L }, jitter = { 0.5 })
             q.flush(force = false)
             assertNotNull(q.pauseKind())
             q.onConfigurationChanged()
@@ -231,7 +228,7 @@ class EventRetryAfterTest {
         for ((answer, lifted) in listOf(status(499) to true, status(503) to false, status(401) to false)) {
             var sends = 0
             val q = EventOutbox(MemoryEventQueueStore(listOf(queued("a", createdAt = clock))), { OfflineQueueSettings() }, { sends++; answer },
-                now = { clock }, retryClock = { 0L }, jitter = { 0.5 }, configurationReported = AtomicBoolean())
+                now = { clock }, retryClock = { 0L }, jitter = { 0.5 })
             q.flush(force = false)
             q.onSettingsChanged()
             q.flush(force = false)
@@ -249,7 +246,7 @@ class EventRetryAfterTest {
             val repository = GravityRepository(suppliedClient = client, endpoint = { "http://local.test/v2" })
             val store = MemoryEventQueueStore(listOf(queued("""{"a":1}""", createdAt = clock)))
             val q = EventOutbox(store, { OfflineQueueSettings() }, { repository.sendQueuedEvent(it, "key") },
-                now = { clock }, retryClock = { 0L }, jitter = { 0.5 }, configurationReported = AtomicBoolean())
+                now = { clock }, retryClock = { 0L }, jitter = { 0.5 })
             q.flush(force = false)
             assertEquals("The redirect is not followed", listOf("http://local.test/v2/event"), requests)
             assertEquals(PauseKind.CONFIGURATION, q.pauseKind())

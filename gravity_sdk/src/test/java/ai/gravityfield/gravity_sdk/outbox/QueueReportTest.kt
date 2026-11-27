@@ -167,15 +167,14 @@ class QueueReportTest {
         var answer: () -> EventDeliveryResponse = { status(503) }
         val store = MemoryEventQueueStore()
         val q = EventOutbox(store, { OfflineQueueSettings(enabled = false) }, { sends++; answer() },
-            now = { 1_000L }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 },
-            configurationReported = java.util.concurrent.atomic.AtomicBoolean())
+            now = { 1_000L }, onReport = { reports += it }, retryClock = { 0L }, jitter = { 0.5 })
         val cases = listOf<Pair<() -> EventDeliveryResponse, QueueReport?>>(
             { status(503) } to QueueReport.ServerIncident(503, null),
             { status(503) } to QueueReport.ServerIncident(503, null),
             { status(429, listOf("120")) } to QueueReport.ServerIncident(429, 120_000L),
-            // Nothing is paused without the queue; one configuration report per launch.
+            // Nothing is paused without the queue; every refusal reaches the delivery limiter.
             { status(401) } to QueueReport.ConfigurationRefused(401),
-            { status(403) } to null,
+            { status(403) } to QueueReport.ConfigurationRefused(403),
             { status(400) } to QueueReport.Dropped(DropReason.REJECTED, 1, 400),
             { throw IOException("offline") } to null,
             { throw IOException(SSLHandshakeException("x")) } to QueueReport.Tls,

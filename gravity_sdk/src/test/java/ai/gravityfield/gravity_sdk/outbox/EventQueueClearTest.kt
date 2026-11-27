@@ -23,7 +23,7 @@ class EventQueueClearTest {
             error?.let { throw it }
             answer
         }, now = { EventOutbox.MIN_PLAUSIBLE_WALL_CLOCK }, onReport = { reports += it },
-            retryClock = { tick }, jitter = { 0.5 }, configurationReported = java.util.concurrent.atomic.AtomicBoolean())
+            retryClock = { tick }, jitter = { 0.5 })
     }
 
     @Test fun clearKeepsServerPause() = runBlocking {
@@ -100,8 +100,8 @@ class EventQueueClearTest {
         assertNull(h.queue.pauseKind())
         assertNull(h.queue.submit("new", clock))
         assertEquals("The configuration ladder starts over", 60_000L, h.queue.pauseRemainingMillis())
-        assertEquals("The configuration pause is still reported once per launch",
-            1, h.reports.count { it is QueueReport.ConfigurationPause })
+        assertEquals("Each pause reaches the reporter across clear; its limiter owns launch deduplication",
+            3, h.reports.count { it is QueueReport.ConfigurationPause })
     }
 
     /**

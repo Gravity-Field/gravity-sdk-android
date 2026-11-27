@@ -80,7 +80,7 @@ class EventResponseTolerantTest {
         endpoint = { server.url }, errorReportLimiter = ErrorReportLimiter(), errorEndpoint = { "${server.url}/error" },
     ).also { repos += it }
 
-    /** A fresh error-report limiter: only the repository's own once-per-launch rule can hold reports back. */
+    /** A fresh error-report limiter, representing a new launch for diagnostic delivery. */
     private fun newLaunchForReports(sessions: SessionManager) {
         val target = repository(sessions)
         Logger.reportTarget = { target }
@@ -222,14 +222,12 @@ class EventResponseTolerantTest {
         val repo = repository(sessions)
         val store = MemoryEventQueueStore(listOf(QueuedEvent(body = """{"user":{"uid":"uid"}}""", createdAtMillis = raisedAt)))
         val queue = queue(repo, sessions, store)
-        // A fresh limiter before each answer: without the launch rule each would be reported.
+        // One limiter deduplicates the delivered type across online and deferred answers.
         newLaunchForReports(sessions)
         assertNull(event(repo, sessions, queue, "o1"))
         awaitReports(1)
-        newLaunchForReports(sessions)
         eventAnswer = "[]"
         assertNull(event(repo, sessions, queue, "o2"))
-        newLaunchForReports(sessions)
         eventAnswer = "not json"
         queue.flush()
         assertEquals(3, hits("/event"))

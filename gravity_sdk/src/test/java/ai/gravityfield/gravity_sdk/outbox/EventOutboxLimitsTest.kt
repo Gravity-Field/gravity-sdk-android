@@ -63,7 +63,7 @@ class EventOutboxLimitsTest {
         assertEquals("One online attempt each, no retry", 2, f.sent.size)
         assertEquals(0, f.queue.pendingCount())
         assertEquals(0, f.store.writes)
-        assertEquals("One BodyTooLarge per launch", 1, f.tooLarge())
+        assertEquals("Each oversized body reaches the reporter; delivery deduplication belongs to its limiter", 2, f.tooLarge())
     }
 
     @Test fun cyrillicBodyIsMeasuredInUtf8Bytes() = runBlocking {
