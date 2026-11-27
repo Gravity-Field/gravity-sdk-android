@@ -49,16 +49,16 @@ class SentryReportRulesWireTest {
 
     private val page = PageContext(ContextType.OTHER, emptyList(), "/rules")
     private val errors = HeadlessRecordingServer { path, _ -> if (path == "/error") 200 to "{}" else 404 to "{}" }
-    private val reporting = Logger.errorReportingEnabled
+    private val reporting = GravitySDK.instance.errorReportingEnabled
     private val closeables = mutableListOf<HttpClient>()
 
     @Before fun setup() {
         errors.start()
-        Logger.errorReportingEnabled = true
+        GravitySDK.instance.errorReportingEnabled = true
     }
 
     @After fun cleanup() {
-        Logger.errorReportingEnabled = reporting
+        GravitySDK.instance.errorReportingEnabled = reporting
         Logger.reportTarget = { GravityRepository.instance }
         closeables.forEach { it.close() }
         errors.stop()
@@ -224,7 +224,7 @@ class SentryReportRulesWireTest {
     }
 
     @Test fun oneFailureOneReportAcrossLayers() = runBlocking {
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         UserIdTestProcess.start()
         lateinit var api: HeadlessRecordingServer
         api = HeadlessRecordingServer { path, _ ->
@@ -248,7 +248,7 @@ class SentryReportRulesWireTest {
             sdk.setOptions(null, null, api.url)
             sdk.isFetchContentOnTrack = false
             val content = requireNotNull(sdk.getContentBySelector("slot", page))
-            Logger.errorReportingEnabled = true
+            GravitySDK.instance.errorReportingEnabled = true
 
             /** Waits for the expected report, then lets any second one arrive before the sentinel. */
             suspend fun countFor(expected: String, action: suspend () -> Unit): List<JSONObject> {
@@ -288,7 +288,7 @@ class SentryReportRulesWireTest {
             assertEquals("triggerEventNoShow /event 500: $event", 1, event.size)
             assertEquals("warning", event.single().getString("level"))
         } finally {
-            Logger.errorReportingEnabled = false
+            GravitySDK.instance.errorReportingEnabled = false
             // Process-wide: other suites rely on the default.
             sdk.isFetchContentOnTrack = fetchOnTrack
             sdk.clearQueue()

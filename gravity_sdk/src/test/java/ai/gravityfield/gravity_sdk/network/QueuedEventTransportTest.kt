@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.ContextType
 import ai.gravityfield.gravity_sdk.models.CustomEvent
@@ -51,12 +52,12 @@ class QueuedEventTransportTest {
     private var previousReporting = false
 
     @Before fun setup() {
-        previousReporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        previousReporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
     }
 
     @After fun cleanup() {
-        Logger.errorReportingEnabled = previousReporting
+        GravitySDK.instance.errorReportingEnabled = previousReporting
         servers.forEach { it.stop() }
     }
 

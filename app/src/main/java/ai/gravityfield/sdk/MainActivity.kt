@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         ReviewPromptCoordinator.initialize(this, legacyProductViewBuilder)
+        if (BuildConfig.DEBUG) GravitySDK.instance.errorReportingEnabled = false
         GravitySDK.initialize(
             this,
             apiKey = BuildConfig.GRAVITY_DEMO_API_KEY,

@@ -21,9 +21,9 @@ import org.junit.Test
 class UnknownActionJvmWireTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
-    private val wasReportingEnabled = Logger.errorReportingEnabled
-    @Before fun disableRemoteReports() { Logger.errorReportingEnabled = false }
-    @After fun restoreReports() { Logger.errorReportingEnabled = wasReportingEnabled }
+    private val wasReportingEnabled = GravitySDK.instance.errorReportingEnabled
+    @Before fun disableRemoteReports() { GravitySDK.instance.errorReportingEnabled = false }
+    @After fun restoreReports() { GravitySDK.instance.errorReportingEnabled = wasReportingEnabled }
 
     @Test fun unknownContentActionsNeverSendAnotherUnknownEventsUrl() {
         val server = LocalTrackingServer().also { it.start() }

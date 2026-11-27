@@ -47,7 +47,7 @@ class HeadlessCampaignWireTest {
     @Before fun setUp() {
         // These tests intentionally cause transport errors. Keep SDK diagnostics from
         // posting them to the production error collector; all tested traffic is local.
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server = HeadlessRecordingServer { path, body ->
             recorded += Request(path, body)
             if (path == blockedPath) {
@@ -82,7 +82,7 @@ class HeadlessCampaignWireTest {
         server.stop()
         sdk.isFetchContentOnTrack = true
         sdk.staleContentTimeoutMillis = 10_000L
-        Logger.errorReportingEnabled = true
+        GravitySDK.instance.errorReportingEnabled = true
     }
 
     private fun campaigns(vararg pairs: Pair<String, Int>) {

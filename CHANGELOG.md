@@ -32,6 +32,8 @@
 
 - Each SDK diagnostic report type is delivered to sdk-sentry at most once per launch instead of once per minute; an undelivered report (sdk-sentry 5xx/408/429, no network or the rate limit) is tried again when the diagnostic recurs, within the limit of ten attempts per minute. The type ignores ids, numbers and the stack trace and keeps only the HTTP status class (`HTTP 5xx`); a report refused by sdk-sentry with a 4xx other than 408 and 429 is not resent.
 
+- Add `errorReportingEnabled` (default `true`): set it to `false` to stop SDK reports to sdk-sentry while keeping local logs. It may be set before `initialize` and survives repeated initialization.
+
 - Share one configuration-refusal report type per HTTP status class across queued and unqueued events, with the queue state in `extra`. A redirect without a status shares the 3xx type; HTTP and arrow-form statuses retain their class in report fingerprints.
 
 - Do not send diagnostic reports for network failures (no connection, timeout, DNS, refused or reset connection), HTTP 499 or a campaign miss (HTTP 404 on `/choose`); a TLS failure is one warning type per launch, with undelivered reports allowed to retry, and one failure sends one report, preferring a server error over a later network error of the same call.

@@ -76,8 +76,8 @@ class InlineRulesTest {
             shadowOf(Looper.getMainLooper()).idle()
             yield()
         }
-        val reportingEnabled = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reportingEnabled = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             GravitySDK.initialize(activity.get(), "inline-rules", "section", { events += it })
@@ -123,7 +123,7 @@ class InlineRulesTest {
             GravitySDK.instance.dispose()
             activity.pause().stop().destroy()
             recomposer.cancel(); scope.cancel(); server.stop()
-            Logger.errorReportingEnabled = reportingEnabled
+            GravitySDK.instance.errorReportingEnabled = reportingEnabled
         }
     }
 
@@ -153,8 +153,8 @@ class InlineRulesTest {
             shadowOf(Looper.getMainLooper()).idle()
             yield()
         }
-        val reportingEnabled = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reportingEnabled = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             GravitySDK.initialize(activity.get(), "inline-rules", "section", {})
@@ -183,7 +183,7 @@ class InlineRulesTest {
             GravitySDK.instance.dispose()
             activity.pause().stop().destroy()
             recomposer.cancel(); scope.cancel(); server.stop()
-            Logger.errorReportingEnabled = reportingEnabled
+            GravitySDK.instance.errorReportingEnabled = reportingEnabled
         }
     }
 
@@ -203,8 +203,8 @@ class InlineRulesTest {
             shadowOf(Looper.getMainLooper()).idle()
             yield()
         }
-        val reportingEnabled = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reportingEnabled = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             GravitySDK.initialize(activity.get(), "inline-rules", "section", {})
@@ -256,7 +256,7 @@ class InlineRulesTest {
             GravitySDK.instance.dispose()
             activity.pause().stop().destroy()
             recomposer.cancel(); scope.cancel(); server.stop()
-            Logger.errorReportingEnabled = reportingEnabled
+            GravitySDK.instance.errorReportingEnabled = reportingEnabled
         }
     }
 }

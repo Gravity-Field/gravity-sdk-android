@@ -26,7 +26,7 @@ class AnonymousImpressionScopeTest {
             check(release.await(15, TimeUnit.SECONDS)); 503 to ""
         }
         server.start()
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         try {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), "anonymous-${UUID.randomUUID()}", "anonymous", {})
             val sdk = GravitySDK.instance
@@ -46,7 +46,7 @@ class AnonymousImpressionScopeTest {
             GravitySDK.instance.dispose()
             release.countDown()
             server.stop()
-            Logger.errorReportingEnabled = true
+            GravitySDK.instance.errorReportingEnabled = true
         }
     }
 }

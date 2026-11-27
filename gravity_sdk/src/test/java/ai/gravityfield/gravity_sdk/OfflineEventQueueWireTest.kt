@@ -30,8 +30,8 @@ class OfflineEventQueueWireTest {
             if (!online.get()) 503 to "{}"
             else 200 to """{"user":{"uid":"assigned","ses":"shared-session"},"campaigns":[]}"""
         }.also { it.start() }
-        val reporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         try {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), "same-owner-${UUID.randomUUID()}", "queue", {})
             val sdk = GravitySDK.instance
@@ -48,7 +48,7 @@ class OfflineEventQueueWireTest {
             assertEquals("assigned", visit.getString("uid"))
             assertEquals("shared-session", visit.getString("ses"))
         } finally {
-            GravitySDK.instance.dispose(); server.stop(); Logger.errorReportingEnabled = reporting
+            GravitySDK.instance.dispose(); server.stop(); GravitySDK.instance.errorReportingEnabled = reporting
         }
     }
 
@@ -72,7 +72,7 @@ class OfflineEventQueueWireTest {
             GravitySDK.instance.setOptions(null, null, server.url)
             GravitySDK.instance.offlineQueueSettings = OfflineQueueSettings()
         }
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             initialize()
@@ -107,7 +107,7 @@ class OfflineEventQueueWireTest {
         } finally {
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = true
+            GravitySDK.instance.errorReportingEnabled = true
         }
     }
     @Test fun clearDropsHeadlessEventStillWaitingForSession() = clearWhileSessionPending(true)
@@ -125,7 +125,7 @@ class OfflineEventQueueWireTest {
             }
             200 to """{"user":{"uid":"owner","ses":"session"},"campaigns":[]}"""
         }
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), "clear-${UUID.randomUUID()}", "clear", {})
@@ -152,7 +152,7 @@ class OfflineEventQueueWireTest {
             release.countDown()
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = true
+            GravitySDK.instance.errorReportingEnabled = true
         }
     }
 
@@ -172,7 +172,7 @@ class OfflineEventQueueWireTest {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), key, "lifetime", { callbacks += it })
             GravitySDK.instance.setOptions(null, null, server.url)
         }
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             initialize()
@@ -204,7 +204,7 @@ class OfflineEventQueueWireTest {
             GravitySDK.instance.offlineQueueSettings = OfflineQueueSettings()
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = true
+            GravitySDK.instance.errorReportingEnabled = true
         }
     }
 

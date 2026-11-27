@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.session.*
 import ai.gravityfield.gravity_sdk.utils.*
@@ -24,10 +25,10 @@ import org.robolectric.shadows.ShadowLog
 class TrackingFailureDiagnosticsTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
-    private val reporting = Logger.errorReportingEnabled
+    private val reporting = GravitySDK.instance.errorReportingEnabled
     private val level = Logger.logLevel
-    @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
-    @After fun cleanup() { Logger.errorReportingEnabled = reporting; Logger.configure(level) }
+    @Before fun setup() { GravitySDK.instance.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
+    @After fun cleanup() { GravitySDK.instance.errorReportingEnabled = reporting; Logger.configure(level) }
     @Test fun refusedTrackingLogsOnlyMethodStatusAndConstantEndpoint() = runBlocking {
         for (status in listOf(HttpStatusCode.BadRequest, HttpStatusCode.InternalServerError)) {
             val http = HttpClient(MockEngine { respond("""{"user":{"uid":"wrong","ses":"wrong"},"campaigns":[],"detail":"BODY-SECRET"}""", status) }) {

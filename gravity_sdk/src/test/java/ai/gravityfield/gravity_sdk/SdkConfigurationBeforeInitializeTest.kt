@@ -41,11 +41,11 @@ class SdkConfigurationBeforeInitializeTest {
     private val section = "configuration"
     private val page = PageContext(ContextType.OTHER, emptyList(), "configuration")
     private val server = HeadlessRecordingServer { _, _ -> 200 to """{"data":[],"campaigns":[]}""" }
-    private val reporting = Logger.errorReportingEnabled
+    private val reporting = GravitySDK.instance.errorReportingEnabled
 
     @Before fun setup() {
         UserIdTestProcess.start()
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
     }
 
@@ -53,7 +53,7 @@ class SdkConfigurationBeforeInitializeTest {
         if (GravitySDK.isInitialized) GravitySDK.instance.dispose()
         UserIdTestProcess.start()
         server.stop()
-        Logger.errorReportingEnabled = reporting
+        GravitySDK.instance.errorReportingEnabled = reporting
     }
 
     @Test fun proxySetBeforeInitializeReceivesFirstQueuedSend() = runBlocking {

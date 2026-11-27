@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.ContextType
 import ai.gravityfield.gravity_sdk.models.CustomEvent
 import ai.gravityfield.gravity_sdk.models.Device
@@ -57,14 +58,14 @@ class EventQueueReportRetryTest {
     }
 
     private val fixtures = mutableListOf<Harness>()
-    private val previousReporting = Logger.errorReportingEnabled
+    private val previousReporting = GravitySDK.instance.errorReportingEnabled
     private val previousTarget = Logger.reportTarget
 
-    @Before fun setup() { Logger.errorReportingEnabled = true }
+    @Before fun setup() { GravitySDK.instance.errorReportingEnabled = true }
 
     @After fun cleanup() = runBlocking {
         settleReports()
-        Logger.errorReportingEnabled = previousReporting
+        GravitySDK.instance.errorReportingEnabled = previousReporting
         Logger.reportTarget = previousTarget
         fixtures.forEach { it.close() }
     }

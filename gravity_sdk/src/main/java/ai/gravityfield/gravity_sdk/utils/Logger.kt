@@ -18,9 +18,6 @@ internal object Logger {
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Internal switch lets local transport tests disable remote diagnostics without reflection.
-    @Volatile internal var errorReportingEnabled = true
-
     /**
      * Repository that sends [e] and [warning] reports. Tests point it at a repository with a
      * loopback `errorEndpoint` and a fresh limiter, so they neither reach sdk-sentry nor share
@@ -101,6 +98,7 @@ internal object Logger {
         extra: Map<String, String> = emptyMap(),
         cause: Throwable? = null,
     ): Job? {
+        if (!SdkConfiguration.snapshot.errorReportingEnabled) return null
         // Resolve the target at the call, not when the background send starts.
         val target = reportTarget
         return when (ReportPolicy.verdictFor(cause)) {
@@ -122,5 +120,7 @@ internal object Logger {
 
     /** Uses the same asynchronous reporting boundary for an injected repository/transport. */
     internal fun report(send: suspend () -> Unit): Job? =
-        if (errorReportingEnabled) ioScope.launch { send() } else null
+        if (SdkConfiguration.snapshot.errorReportingEnabled) ioScope.launch {
+            if (SdkConfiguration.snapshot.errorReportingEnabled) send()
+        } else null
 }

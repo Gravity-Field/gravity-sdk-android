@@ -107,7 +107,7 @@ class OfflineQueueWakeTest {
     }
 
     private class Fixture(foreground: Boolean) {
-        private val previousReporting = Logger.errorReportingEnabled
+        private val previousReporting = GravitySDK.instance.errorReportingEnabled
         val application = RuntimeEnvironment.getApplication() as Application
         val key = "wake-${UUID.randomUUID()}"
         val section = "wake"
@@ -142,7 +142,7 @@ class OfflineQueueWakeTest {
         }
         val sdk: GravitySDK
         init {
-            Logger.errorReportingEnabled = false
+            GravitySDK.instance.errorReportingEnabled = false
             GravitySDK.initialForegroundForTests = foreground
             server.start()
             GravitySDK.initialize(application, key, section, {})
@@ -183,7 +183,7 @@ class OfflineQueueWakeTest {
                 GravitySDK.instance.dispose()
             } finally {
                 server.stop()
-                Logger.errorReportingEnabled = previousReporting
+                GravitySDK.instance.errorReportingEnabled = previousReporting
                 GravitySDK.initialForegroundForTests = null
             }
         }

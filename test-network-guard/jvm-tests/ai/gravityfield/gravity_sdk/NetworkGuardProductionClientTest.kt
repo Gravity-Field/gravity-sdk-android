@@ -28,13 +28,15 @@ class NetworkGuardProductionClientTest {
     }
     @Test fun actualProductionClientIsDeniedExternallyAndWorksOnLoopback() = runBlocking {
         assertEquals("true", System.getProperty("xreview.guard.installed"))
-        assertFalse("Automatic reports must default off under the committed test agent", Logger.errorReportingEnabled)
+        assertFalse("Automatic reports must default off under the committed test agent", GravitySDK.instance.errorReportingEnabled)
         GravitySDK.initialize(RuntimeEnvironment.getApplication(), "guard-key", "guard-section", {})
         Logger.configure(ai.gravityfield.gravity_sdk.utils.LogLevel.DEBUG)
         val sdk = GravitySDK.instance
         try {
             val denied = NetworkGuard.deniedCount()
-            GravityRepository.instance.sendErrorMessage("test-guard-selftest", "")
+            sdk.errorReportingEnabled = true
+            try { GravityRepository.instance.sendErrorMessage("test-guard-selftest", "") }
+            finally { sdk.errorReportingEnabled = false }
             assertTrue("The real production report transport must reach the deny boundary", NetworkGuard.deniedCount() > denied)
             val local = NetworkGuard.fixtureCount()
             sdk.setOptions(null, null, NetworkGuard.fixtureUrl())

@@ -79,7 +79,7 @@ class OfflineQueueForegroundTest {
     }
 
     private class Fixture {
-        private val previousReporting = Logger.errorReportingEnabled
+        private val previousReporting = GravitySDK.instance.errorReportingEnabled
         private val application = RuntimeEnvironment.getApplication() as Application
         private val key = "foreground-${UUID.randomUUID()}"
         private val section = "foreground"
@@ -111,7 +111,7 @@ class OfflineQueueForegroundTest {
         }
         val sdk: GravitySDK
         init {
-            Logger.errorReportingEnabled = false
+            GravitySDK.instance.errorReportingEnabled = false
             GravitySDK.initialForegroundForTests = true
             server.start()
             GravitySDK.initialize(application, key, section, {})
@@ -135,7 +135,7 @@ class OfflineQueueForegroundTest {
                 sdk.dispose()
             } finally {
                 server.stop()
-                Logger.errorReportingEnabled = previousReporting
+                GravitySDK.instance.errorReportingEnabled = previousReporting
                 GravitySDK.initialForegroundForTests = null
             }
         }

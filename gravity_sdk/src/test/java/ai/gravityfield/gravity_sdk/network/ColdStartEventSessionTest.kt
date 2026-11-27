@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.outbox.*
 import ai.gravityfield.gravity_sdk.session.SessionManager
@@ -38,8 +39,8 @@ class ColdStartEventSessionTest {
     @get:Rule val temporary = TemporaryFolder()
     private var reporting = true
 
-    @Before fun disableReports() { reporting = Logger.errorReportingEnabled; Logger.errorReportingEnabled = false }
-    @After fun restoreReports() { Logger.errorReportingEnabled = reporting }
+    @Before fun disableReports() { reporting = GravitySDK.instance.errorReportingEnabled; GravitySDK.instance.errorReportingEnabled = false }
+    @After fun restoreReports() { GravitySDK.instance.errorReportingEnabled = reporting }
 
     private class Users(var uid: String?) : UserIdStorage {
         override fun read() = uid

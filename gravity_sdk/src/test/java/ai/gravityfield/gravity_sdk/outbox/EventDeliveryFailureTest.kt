@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.outbox
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.utils.Logger
@@ -136,8 +137,8 @@ class EventDeliveryFailureTest {
     }
 
     @Test fun transportCarriesRetryAfterHeader() = runBlocking {
-        val previous = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val previous = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         val server = HeadlessRecordingServer { _, _ -> 503 to "" }
         server.responseHeaders = listOf("Retry-After" to "9")
         server.start()
@@ -161,7 +162,7 @@ class EventDeliveryFailureTest {
             assertEquals(listOf("/event", "/event", "/event"), server.paths)
         } finally {
             server.stop()
-            Logger.errorReportingEnabled = previous
+            GravitySDK.instance.errorReportingEnabled = previous
         }
     }
 }

@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.Device
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.session.UserIdStorage
@@ -37,8 +38,8 @@ class ErrorReportLimiterWireTest {
     /** Distinct report types: digits would be folded into one type by [ErrorReportLimiter.fingerprintFor]. */
     private fun letters(n: Int) = "${'a' + n / 26}${'a' + n % 26}"
 
-    @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
-    @After fun cleanup() { Logger.errorReportingEnabled = true; Logger.configure(LogLevel.NONE) }
+    @Before fun setup() { GravitySDK.instance.errorReportingEnabled = true; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
+    @After fun cleanup() { GravitySDK.instance.errorReportingEnabled = true; Logger.configure(LogLevel.NONE) }
 
     @Test fun budgetDropsBeforeDeviceAndPayloadFormatting() = runBlocking {
         val h = Harness()

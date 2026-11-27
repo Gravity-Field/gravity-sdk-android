@@ -9,7 +9,6 @@ import org.junit.Rule
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.After
-import ai.gravityfield.gravity_sdk.utils.Logger
 import kotlinx.coroutines.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,9 +17,9 @@ import org.junit.runner.RunWith
 class UnknownActionWireTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
-    private val wasReportingEnabled = Logger.errorReportingEnabled
-    @Before fun disableRemoteReports() { Logger.errorReportingEnabled = false }
-    @After fun restoreReports() { Logger.errorReportingEnabled = wasReportingEnabled }
+    private val wasReportingEnabled = GravitySDK.instance.errorReportingEnabled
+    @Before fun disableRemoteReports() { GravitySDK.instance.errorReportingEnabled = false }
+    @After fun restoreReports() { GravitySDK.instance.errorReportingEnabled = wasReportingEnabled }
 
     @Test fun unknownContentActionsNeverSendAnotherUnknownEventsUrl() {
         val server = RecordingServer().also { it.start() }

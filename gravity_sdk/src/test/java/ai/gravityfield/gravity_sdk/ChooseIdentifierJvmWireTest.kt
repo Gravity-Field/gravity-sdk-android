@@ -22,10 +22,10 @@ class ChooseIdentifierJvmWireTest {
     private val bodies = CopyOnWriteArrayList<JSONObject>()
     private lateinit var server: HeadlessRecordingServer
     private lateinit var sdk: GravitySDK
-    private val reporting = Logger.errorReportingEnabled
+    private val reporting = GravitySDK.instance.errorReportingEnabled
     private val page = PageContext(ContextType.OTHER, emptyList(), "/choose-identifiers")
     @Before fun setup() = runBlocking {
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server = HeadlessRecordingServer { path, body ->
             assertEquals("/choose", path)
             bodies += body
@@ -36,7 +36,7 @@ class ChooseIdentifierJvmWireTest {
         sdk.setOptions(null, null, server.url)
         sdk.restoreUserId("uid")
     }
-    @After fun cleanup() { sdk.dispose(); server.stop(); Logger.errorReportingEnabled = reporting }
+    @After fun cleanup() { sdk.dispose(); server.stop(); GravitySDK.instance.errorReportingEnabled = reporting }
 
     @Test fun everyChooseEntrypointUsesSingularOptionForContentSettings() = runBlocking {
         sdk.setOptions(null, ContentSettings(skusOnly = true, fields = listOf("id", "name")), server.url)

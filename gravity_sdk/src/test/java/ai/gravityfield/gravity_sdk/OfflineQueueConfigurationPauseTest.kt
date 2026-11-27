@@ -48,8 +48,8 @@ class OfflineQueueConfigurationPauseTest {
     private val queueB = register(keyB)
 
     @Before fun setup() {
-        previousReporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        previousReporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         GravitySDK.initialize(application, keyA, section, {})
         GravitySDK.instance.setOptions(null, null, server.url)
@@ -62,7 +62,7 @@ class OfflineQueueConfigurationPauseTest {
             GravitySDK.instance.dispose()
         } finally {
             server.stop()
-            Logger.errorReportingEnabled = previousReporting
+            GravitySDK.instance.errorReportingEnabled = previousReporting
         }
     }
 

@@ -35,7 +35,7 @@ class RepositorySessionWireTest {
     private val page = PageContext(ContextType.OTHER, emptyList(), "session-wire")
 
     @Before fun initialize() = runBlocking {
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server = HeadlessRecordingServer { path, body ->
             requests += path to body
             if (path == blockedPath) {
@@ -60,7 +60,7 @@ class RepositorySessionWireTest {
         sdk.setUserIdListener(null)
         sdk.dispose()
         server.stop()
-        Logger.errorReportingEnabled = true
+        GravitySDK.instance.errorReportingEnabled = true
     }
 
     private fun assertObsoleteResponseIsDiscarded(useEvent: Boolean, duringChoose: Boolean, restore: Boolean) = runBlocking<Unit> {

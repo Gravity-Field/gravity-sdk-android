@@ -2,7 +2,6 @@ package ai.gravityfield.gravity_sdk
 
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.outbox.PauseKind
-import ai.gravityfield.gravity_sdk.utils.Logger
 import android.app.ActivityManager
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
@@ -25,8 +24,8 @@ class OfflineEventQueueDeviceStateTest {
     /** On the JVM a 401 body breaks Ktor (Content-Length mismatch, LOCAL); on Android it must stay CONFIGURATION. */
     @Test fun unauthorizedWithBodyPausesQueueAsConfiguration() = runBlocking<Unit> {
         val server = RecordingServer().also { it.eventStatus = 401; it.start() }
-        val reporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         try {
             GravitySDK.initialize(context, "unauthorized-${UUID.randomUUID()}", "queue", {})
             val sdk = GravitySDK.instance
@@ -41,7 +40,7 @@ class OfflineEventQueueDeviceStateTest {
                 server.recorded.count { it.path.endsWith("/event") })
         } finally {
             GravitySDK.instance.clearQueue(); GravitySDK.instance.dispose()
-            server.stop(); Logger.errorReportingEnabled = reporting
+            server.stop(); GravitySDK.instance.errorReportingEnabled = reporting
         }
     }
 

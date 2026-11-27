@@ -38,7 +38,7 @@ class ContentRequestCancellationWireTest {
     private lateinit var server: HeadlessRecordingServer
 
     @Before fun setUp() {
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server = HeadlessRecordingServer { _, _ ->
             started.countDown()
             check(release.await(5, TimeUnit.SECONDS))
@@ -54,7 +54,7 @@ class ContentRequestCancellationWireTest {
         release.countDown()
         GravitySDK.instance.dispose()
         server.stop()
-        Logger.errorReportingEnabled = true
+        GravitySDK.instance.errorReportingEnabled = true
     }
 
     // Observe the method's actual exit inside the cancelled coroutine. Awaiting a

@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.session.*
 import ai.gravityfield.gravity_sdk.utils.*
@@ -25,10 +26,10 @@ import org.robolectric.shadows.ShadowLog
 class ChooseFailureDiagnosticsTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
-    private val reporting = Logger.errorReportingEnabled
+    private val reporting = GravitySDK.instance.errorReportingEnabled
     private val logLevel = Logger.logLevel
-    @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
-    @After fun cleanup() { Logger.errorReportingEnabled = reporting; Logger.configure(logLevel) }
+    @Before fun setup() { GravitySDK.instance.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
+    @After fun cleanup() { GravitySDK.instance.errorReportingEnabled = reporting; Logger.configure(logLevel) }
 
     @Test fun missingCampaignIsLoggedAtInfoForEveryChooseSelection() = runBlocking {
         val http = HttpClient(MockEngine { respond("BODY-SECRET", HttpStatusCode.NotFound) }) {

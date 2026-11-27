@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.Device
 import ai.gravityfield.gravity_sdk.models.OfflineQueueSettings
@@ -45,15 +46,15 @@ class EventQueueDiagnosticsTest {
     private var previousLevel = LogLevel.NONE
 
     @Before fun setup() {
-        previousReporting = Logger.errorReportingEnabled
+        previousReporting = GravitySDK.instance.errorReportingEnabled
         previousLevel = Logger.logLevel
-        Logger.errorReportingEnabled = true
+        GravitySDK.instance.errorReportingEnabled = true
         Logger.configure(LogLevel.DEBUG)
         ShadowLog.clear()
     }
 
     @After fun cleanup() {
-        Logger.errorReportingEnabled = previousReporting
+        GravitySDK.instance.errorReportingEnabled = previousReporting
         Logger.configure(previousLevel)
         ShadowLog.clear()
     }
@@ -199,7 +200,7 @@ class EventQueueDiagnosticsTest {
     @Test fun queueDiagnosticsRespectReportingDisabledAndKeepLocalFailure() = runBlocking {
         val h = Harness(eventStatus = 400)
         try {
-            Logger.errorReportingEnabled = false
+            GravitySDK.instance.errorReportingEnabled = false
             h.queue(Store(listOf(h.entry()))).flush()
             h.joinReports()
             assertEquals(1, h.eventPaths.size)

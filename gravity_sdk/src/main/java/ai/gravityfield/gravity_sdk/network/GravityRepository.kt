@@ -407,6 +407,8 @@ internal class GravityRepository(
      * Sends one diagnostic report to sdk-sentry, subject to [ErrorReportLimiter]: one report per
      * type per launch, ten attempts per minute. A network failure, cancellation, 3xx, 408, 429 or 5xx
      * releases the type for a later retry; any other 4xx keeps it taken.
+     * A report skipped before transport because reporting was disabled releases its type,
+     * but an attempt already admitted still counts toward the minute limit.
      */
     internal suspend fun sendErrorMessage(
         message: String,
@@ -414,6 +416,7 @@ internal class GravityRepository(
         level: LogMessageLevel = LogMessageLevel.ERROR,
         extra: Map<String, String> = emptyMap(),
     ) {
+        if (!SdkConfiguration.snapshot.errorReportingEnabled) return
         var permit: ErrorReportLimiter.Permit? = null
         var outcome = ReportOutcome.RETRYABLE
         try {
@@ -432,6 +435,7 @@ internal class GravityRepository(
                 stacktrace = admitted.stacktrace,
                 extra = extra.mapValues { ErrorReportSanitizer.sanitizeText(it.value, 1000) },
             )
+            if (!SdkConfiguration.snapshot.errorReportingEnabled) return
             errorReportingClient.post(errorEndpoint()) {
                 expectSuccess = true
                 setBody(json.encodeToJsonElement(logMessage))

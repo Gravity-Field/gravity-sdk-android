@@ -25,8 +25,8 @@ class OfflineQueueConnectivityTest {
         val server = HeadlessRecordingServer { _, _ ->
             if (online.get()) 200 to """{"campaigns":[]}""" else null
         }.also { it.start() }
-        val reporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         try {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), "connectivity-${UUID.randomUUID()}", "queue", {})
             val sdk = GravitySDK.instance
@@ -46,7 +46,7 @@ class OfflineQueueConnectivityTest {
         } finally {
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = reporting
+            GravitySDK.instance.errorReportingEnabled = reporting
         }
     }
 }

@@ -430,6 +430,17 @@ class GravitySDK private constructor(
         }
 
     /**
+     * Whether SDK diagnostic reports are sent to sdk-sentry. Defaults to true; may be set before
+     * [initialize] and survives repeated initialization. Local logs are unaffected.
+     * Reports skipped while disabled do not keep their type reserved. If reporting is disabled
+     * after a report was admitted (for example, while it waits for identity), its attempt can
+     * still count toward the minute limit even when transport is skipped.
+     */
+    var errorReportingEnabled: Boolean
+        get() = SdkConfiguration.snapshot.errorReportingEnabled
+        set(value) { SdkConfiguration.update { it.copy(errorReportingEnabled = value) } }
+
+    /**
      * Retries queued /event requests for this configuration; delayed responses never present content.
      * Ends a network, server or configuration pause (their backoff keeps its step), but not a
      * `Retry-After` pause: then nothing is sent and the call returns.

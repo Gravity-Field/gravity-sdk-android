@@ -53,8 +53,8 @@ class OfflineQueueProcessWireTest {
     private val staleOther get() = File(directory, "${hash("other-${UUID.randomUUID()}")}.json")
 
     @Before fun setup() {
-        previousReporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = true
+        previousReporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = true
         server.start()
         val target = GravityRepository(errorReportLimiter = ErrorReportLimiter(), errorEndpoint = { "${server.url}/error" })
         reportRepository = target
@@ -68,7 +68,7 @@ class OfflineQueueProcessWireTest {
         } finally {
             GravitySDK.processNameForTests = null
             Logger.reportTarget = { GravityRepository.instance }
-            Logger.errorReportingEnabled = previousReporting
+            GravitySDK.instance.errorReportingEnabled = previousReporting
             reportRepository?.let(::closeClients)
             server.stop()
             directory.listFiles()?.forEach { it.delete() }

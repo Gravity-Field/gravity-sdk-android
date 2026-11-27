@@ -742,7 +742,7 @@ class SnackbarEventsTest {
     }
 
     private class Harness(template: TemplateSystemName = TemplateSystemName.SNACKBAR_1, hasOnClose: Boolean = true, unknownActions: Boolean = false, frameUi: Boolean = true, openStep: Boolean = false, delivery: DeliveryMethod = DeliveryMethod.SNACK_BAR, hasVisibleUrl: Boolean = true, closeOnClick: Boolean? = null) {
-        private val reporting = Logger.errorReportingEnabled
+        private val reporting = GravitySDK.instance.errorReportingEnabled
         private val freshProcess = UserIdTestProcess.start()
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val clock = BroadcastFrameClock()
@@ -783,7 +783,7 @@ class SnackbarEventsTest {
         val content: CampaignContent
         private val campaignId = "snackbar-campaign"
         init {
-            Logger.errorReportingEnabled = false
+            GravitySDK.instance.errorReportingEnabled = false
             activity.get().setContentView(android.widget.FrameLayout(activity.get()))
             activity.visible()
             activity.windowFocusChanged(true)
@@ -971,7 +971,7 @@ class SnackbarEventsTest {
             activity.get().application.unregisterActivityLifecycleCallbacks(compositionHook)
             recomposer.cancel(); scope.cancel()
             if (!activity.get().isDestroyed) activity.pause().stop().destroy()
-            server.stop(); Logger.errorReportingEnabled = reporting
+            server.stop(); GravitySDK.instance.errorReportingEnabled = reporting
         }
     }
 }

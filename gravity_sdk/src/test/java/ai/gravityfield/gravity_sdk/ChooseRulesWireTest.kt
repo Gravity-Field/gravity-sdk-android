@@ -64,8 +64,8 @@ class ChooseRulesWireTest {
             200 to respond(body)
         }
         server.observeRawBody = { raw += it }
-        val reportingEnabled = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reportingEnabled = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), "rules-key", "rules-section", {})
@@ -75,15 +75,15 @@ class ChooseRulesWireTest {
         } finally {
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = reportingEnabled
+            GravitySDK.instance.errorReportingEnabled = reportingEnabled
         }
     }
 
     @Test fun everyContentGetterEmitsFlutterRulesShapeAndPreservesOptions() = runBlocking<Unit> {
         val bodies = CopyOnWriteArrayList<JSONObject>()
         val server = HeadlessRecordingServer { _, body -> bodies += body; 200 to """{"data":[]}""" }
-        val reportingEnabled = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reportingEnabled = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         server.start()
         try {
             GravitySDK.initialize(RuntimeEnvironment.getApplication(), "rules-key", "rules-section", {})
@@ -129,7 +129,7 @@ class ChooseRulesWireTest {
         } finally {
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = reportingEnabled
+            GravitySDK.instance.errorReportingEnabled = reportingEnabled
         }
     }
 

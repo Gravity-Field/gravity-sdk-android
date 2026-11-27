@@ -42,7 +42,7 @@ public final class NetworkGuardAgent {
                         return new MethodVisitor(Opcodes.ASM9, parent) {
                             @Override public void visitCode() {
                                 super.visitCode();
-                                if (loggerClass && method.equals("e") && desc.equals("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;Z)V")) {
+                                if (loggerClass && method.equals("e") && desc.equals("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ZLjava/lang/Throwable;Ljava/util/Map;)V")) {
                                     super.visitVarInsn(Opcodes.ALOAD, 0); super.visitVarInsn(Opcodes.ALOAD, 1);
                                     super.visitVarInsn(Opcodes.ALOAD, 2); super.visitVarInsn(Opcodes.ALOAD, 3); super.visitVarInsn(Opcodes.ILOAD, 4);
                                     super.visitMethodInsn(Opcodes.INVOKESTATIC, "ai/gravityfield/testguard/NetworkGuard", "beforeLogger",
@@ -55,12 +55,6 @@ public final class NetworkGuardAgent {
                                     super.visitMethodInsn(Opcodes.INVOKESTATIC, "ai/gravityfield/testguard/NetworkGuard", "beforeTest", "(Ljava/lang/Class;)V", false);
                                 }
                                 super.visitInsn(opcode);
-                            }
-                            @Override public void visitFieldInsn(int opcode, String owner, String field, String descriptor) {
-                                if (loggerClass && !NetworkGuard.audit() && method.equals("<clinit>") && opcode == Opcodes.PUTSTATIC && field.equals("errorReportingEnabled") && descriptor.equals("Z")) {
-                                    super.visitInsn(Opcodes.POP); super.visitInsn(Opcodes.ICONST_0);
-                                }
-                                super.visitFieldInsn(opcode, owner, field, descriptor);
                             }
                         };
                     }

@@ -356,8 +356,8 @@ class EventRetryRuleTest {
     }
 
     @Test fun sentrySuccessDoesNotWakeQueue() = runBlocking<Unit> {
-        val previousReporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val previousReporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         val application = RuntimeEnvironment.getApplication() as Application
         val key = "retry-rule-${UUID.randomUUID()}"
         val section = "retry-rule"
@@ -399,7 +399,9 @@ class EventRetryRuleTest {
                 section = { section }, device = { Device("agent", "device", null, null) }, endpoint = { server.url },
                 errorReportLimiter = ErrorReportLimiter(), errorEndpoint = { "${server.url}/error" },
             )
-            reporter.sendErrorMessage("[Probe] sentry success", "")
+            GravitySDK.instance.errorReportingEnabled = true
+            try { reporter.sendErrorMessage("[Probe] sentry success", "") }
+            finally { GravitySDK.instance.errorReportingEnabled = false }
             assertEquals(1, errorHits.get())
             assertEquals("A 2xx from sdk-sentry must not wake the queue", PauseKind.NETWORK, queue.pauseKind())
 
@@ -411,7 +413,7 @@ class EventRetryRuleTest {
             sdk.clearQueue()
             sdk.dispose()
             server.stop()
-            Logger.errorReportingEnabled = previousReporting
+            GravitySDK.instance.errorReportingEnabled = previousReporting
         }
     }
 }

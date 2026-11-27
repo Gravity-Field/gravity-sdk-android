@@ -22,10 +22,10 @@ class ChooseRulesDeviceWireTest {
 
     private lateinit var server: RecordingServer
     private val page = PageContext(ContextType.CATEGORY, listOf("shoes"), "/catalog")
-    private val wasReportingEnabled = ai.gravityfield.gravity_sdk.utils.Logger.errorReportingEnabled
+    private val wasReportingEnabled = GravitySDK.instance.errorReportingEnabled
 
     @Before fun setUp() {
-        ai.gravityfield.gravity_sdk.utils.Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server = RecordingServer().also { it.start() }
         GravitySDK.initialize(InstrumentationRegistry.getInstrumentation().targetContext,
             "rules-key", "rules-section", {})
@@ -36,7 +36,7 @@ class ChooseRulesDeviceWireTest {
     @After fun tearDown() {
         GravitySDK.instance.setOptions(null, null, null)
         server.stop()
-        ai.gravityfield.gravity_sdk.utils.Logger.errorReportingEnabled = wasReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = wasReportingEnabled
     }
 
     @Test fun priceFilterReachesEveryContentRequestAndNullOmitsIt() = runBlocking {

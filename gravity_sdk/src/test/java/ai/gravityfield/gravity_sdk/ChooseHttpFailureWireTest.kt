@@ -26,12 +26,12 @@ class ChooseHttpFailureWireTest {
     private val callbacks = CopyOnWriteArrayList<TrackingEvent>()
     private val paths = CopyOnWriteArrayList<String>()
     private val page = PageContext(ContextType.OTHER, emptyList(), "/choose-http-failure")
-    private val wasReportingEnabled = Logger.errorReportingEnabled
+    private val wasReportingEnabled = GravitySDK.instance.errorReportingEnabled
     private var status = 200
     private var body = """{"user":{"uid":"response-user","ses":"response-session"},"data":[]}"""
 
     @Before fun initialize() = runBlocking {
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         server = HeadlessRecordingServer { path, _ ->
             paths += path
             status to body
@@ -45,7 +45,7 @@ class ChooseHttpFailureWireTest {
     @After fun dispose() {
         sdk.dispose()
         server.stop()
-        Logger.errorReportingEnabled = wasReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = wasReportingEnabled
     }
 
     private suspend fun allPublicChooseMethods(): List<Any?> = listOf(

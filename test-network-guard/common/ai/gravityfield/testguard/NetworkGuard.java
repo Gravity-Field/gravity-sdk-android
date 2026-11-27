@@ -1,7 +1,6 @@
 package ai.gravityfield.testguard;
 
 import java.io.*;
-import java.lang.reflect.Field;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -77,18 +76,14 @@ public final class NetworkGuard {
         currentTest(testClass.getName());
         if (audit()) return;
         try {
-            Class<?> logger = Class.forName("ai.gravityfield.gravity_sdk.utils.Logger", true, testClass.getClassLoader());
-            Field flag = logger.getDeclaredField("errorReportingEnabled");
-            flag.setAccessible(true); flag.setBoolean(null, false);
+            setReportingEnabled(testClass.getClassLoader(), false);
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException("Cannot disable automatic reports for test", error);
         }
     }
     public static void disableLogger() {
         try {
-            Class<?> logger = Class.forName("ai.gravityfield.gravity_sdk.utils.Logger");
-            Field flag = logger.getDeclaredField("errorReportingEnabled");
-            flag.setAccessible(true); flag.setBoolean(null, false);
+            setReportingEnabled(NetworkGuard.class.getClassLoader(), false);
         } catch (ReflectiveOperationException error) {
             record("logger-guard-unavailable", "", error.getClass().getName());
         }
@@ -96,12 +91,23 @@ public final class NetworkGuard {
     public static void beforeLogger(Object logger, String prefix, String message, Throwable error, boolean backend) {
         if (!audit()) return; // Tests may deliberately enable reports against their mock/local transport.
         try {
-            Field flag = logger.getClass().getDeclaredField("errorReportingEnabled"); flag.setAccessible(true);
-            if (backend && flag.getBoolean(null)) {
+            Object sdk = sdkInstance(logger.getClass().getClassLoader());
+            boolean enabled = (Boolean) sdk.getClass().getMethod("getErrorReportingEnabled").invoke(sdk);
+            if (backend && enabled) {
                 String shape = prefix + ":" + (error == null ? "message-only" : error.getClass().getName());
                 record("eligible-report", "sdk-sentry.gravityfield.ai", shape + ";messageSha256=" + hash(message));
             }
         } catch (ReflectiveOperationException failure) { record("audit-logger-unavailable", "", failure.getClass().getName()); }
+    }
+    /** Reflection keeps the standalone guard jar independent of the SDK at compile time. */
+    private static Object sdkInstance(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> sdk = Class.forName("ai.gravityfield.gravity_sdk.GravitySDK", true, loader);
+        Object companion = sdk.getField("Companion").get(null);
+        return companion.getClass().getMethod("getInstance").invoke(companion);
+    }
+    private static void setReportingEnabled(ClassLoader loader, boolean enabled) throws ReflectiveOperationException {
+        Object sdk = sdkInstance(loader);
+        sdk.getClass().getMethod("setErrorReportingEnabled", boolean.class).invoke(sdk, enabled);
     }
     public static void directDenied(String host, int port) {
         bump("denied"); record(port == -1 ? "denied-dns" : "denied-connect", host, String.valueOf(port));

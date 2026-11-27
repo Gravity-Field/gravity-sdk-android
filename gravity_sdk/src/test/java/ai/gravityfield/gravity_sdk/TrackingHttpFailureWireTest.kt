@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class TrackingHttpFailureWireTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
-    private val reporting = Logger.errorReportingEnabled
+    private val reporting = GravitySDK.instance.errorReportingEnabled
     private val requests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
     private val callbacks = CopyOnWriteArrayList<TrackingEvent>()
     private val notifications = CopyOnWriteArrayList<String?>()
@@ -37,7 +37,7 @@ class TrackingHttpFailureWireTest {
     @Volatile private var body = """{"user":{"uid":"previous-user","ses":"previous-session"},"campaigns":[]}"""
 
     @Before fun setup() = runBlocking {
-        Logger.errorReportingEnabled = false
+        GravitySDK.instance.errorReportingEnabled = false
         UserIdTestProcess.start()
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         server = HeadlessRecordingServer { path, request ->
@@ -57,7 +57,7 @@ class TrackingHttpFailureWireTest {
     }
     @After fun cleanup() {
         sdk.setUserIdListener(null); sdk.dispose(); UserIdTestProcess.stop(sdk)
-        server.stop(); activity.pause().stop().destroy(); Logger.errorReportingEnabled = reporting
+        server.stop(); activity.pause().stop().destroy(); GravitySDK.instance.errorReportingEnabled = reporting
     }
     private suspend fun awaitAutomaticRequest() {
         val scope = GravitySDK::class.java.getDeclaredField("ioScope").apply { isAccessible = true }.get(sdk) as CoroutineScope

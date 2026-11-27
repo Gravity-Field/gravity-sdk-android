@@ -277,7 +277,7 @@ override fun onDestroy() {
 
 ## Обработка ошибок
 
-Перед вызовами SDK, кроме методов UID и настроек `setOptions`, `offlineQueueSettings`, `isFetchContentOnTrack` и `staleContentTimeoutMillis`, необходимо убедиться, что он инициализирован. В противном случае будет выброшено исключение:
+Перед вызовами SDK, кроме методов UID и настроек `setOptions`, `offlineQueueSettings`, `errorReportingEnabled`, `isFetchContentOnTrack` и `staleContentTimeoutMillis`, необходимо убедиться, что он инициализирован. В противном случае будет выброшено исключение:
 
 ```
 GravitySDK has not been initialized

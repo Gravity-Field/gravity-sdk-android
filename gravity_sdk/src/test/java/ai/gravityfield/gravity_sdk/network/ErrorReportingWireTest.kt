@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.session.*
@@ -37,9 +38,9 @@ class ErrorReportingWireTest {
         override fun write(uid: String) { value = uid }
         override fun remove() { value = null }
     }
-    @Before fun setup() { Logger.errorReportingEnabled = false; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
+    @Before fun setup() { GravitySDK.instance.errorReportingEnabled = true; Logger.configure(LogLevel.DEBUG); ShadowLog.clear() }
     @After fun cleanup() {
-        Logger.errorReportingEnabled = true; Logger.configure(LogLevel.NONE)
+        GravitySDK.instance.errorReportingEnabled = true; Logger.configure(LogLevel.NONE)
         Logger.reportTarget = { GravityRepository.instance }
     }
     private fun client(handler: MockRequestHandler) = HttpClient(MockEngine(handler)) {
@@ -132,6 +133,7 @@ class ErrorReportingWireTest {
     }
 
     @Test fun httpAndParsingDiagnosticsNeverIncludeBodiesOrExceptionStacks() = runBlocking {
+        GravitySDK.instance.errorReportingEnabled = false
         val page = PageContext(ContextType.OTHER, emptyList(), "test")
         for (status in listOf(HttpStatusCode.BadRequest, HttpStatusCode.OK)) {
             val http = client { respond("BODY-SECRET https://host/path?token=SECRET", status) }
@@ -156,7 +158,7 @@ class ErrorReportingWireTest {
             device = { Device("agent", "device-id", null, null) }, endpoint = { server.url },
             errorReportLimiter = ErrorReportLimiter(), errorEndpoint = { "${server.url}/error" })
         Logger.reportTarget = { repo }
-        Logger.errorReportingEnabled = true
+        GravitySDK.instance.errorReportingEnabled = true
         return repo
     }
     private suspend fun awaitRequests(server: HeadlessRecordingServer, count: Int) =

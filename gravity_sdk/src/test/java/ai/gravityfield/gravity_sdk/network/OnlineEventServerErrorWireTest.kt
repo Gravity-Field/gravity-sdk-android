@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.SdkConfigurationRule
+import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.HeadlessRecordingServer
 import ai.gravityfield.gravity_sdk.models.*
 import ai.gravityfield.gravity_sdk.outbox.EventOutbox
@@ -59,13 +60,13 @@ class OnlineEventServerErrorWireTest {
     private var tick = 0L
 
     @Before fun setup() {
-        previousReporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = true
+        previousReporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = true
         server.start()
     }
 
     @After fun cleanup() {
-        Logger.errorReportingEnabled = previousReporting
+        GravitySDK.instance.errorReportingEnabled = previousReporting
         Logger.reportTarget = { GravityRepository.instance }
         for (repo in repos) for (field in GravityRepository::class.java.declaredFields) {
             field.isAccessible = true

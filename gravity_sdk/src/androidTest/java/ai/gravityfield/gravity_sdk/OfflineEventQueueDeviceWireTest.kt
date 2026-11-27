@@ -1,7 +1,6 @@
 package ai.gravityfield.gravity_sdk
 
 import ai.gravityfield.gravity_sdk.models.*
-import ai.gravityfield.gravity_sdk.utils.Logger
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -21,8 +20,8 @@ class OfflineEventQueueDeviceWireTest {
 
     @Test fun unchangedAnonymousReplaySavesSessionForNextVisit() = runBlocking<Unit> {
         val server = RecordingServer().also { it.eventStatus = 503; it.start() }
-        val reporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         try {
             GravitySDK.initialize(InstrumentationRegistry.getInstrumentation().targetContext, "same-device-${UUID.randomUUID()}", "queue", {})
             val sdk = GravitySDK.instance
@@ -41,7 +40,7 @@ class OfflineEventQueueDeviceWireTest {
             assertEquals("shared-session", user.getString("ses"))
         } finally {
             GravitySDK.instance.clearQueue(); GravitySDK.instance.dispose()
-            server.stop(); Logger.errorReportingEnabled = reporting
+            server.stop(); GravitySDK.instance.errorReportingEnabled = reporting
         }
     }
 
@@ -50,8 +49,8 @@ class OfflineEventQueueDeviceWireTest {
 
     private fun exercise(custom: Boolean) = runBlocking<Unit> {
         val server = RecordingServer().also { it.eventStatus = 503; it.start() }
-        val reporting = Logger.errorReportingEnabled
-        Logger.errorReportingEnabled = false
+        val reporting = GravitySDK.instance.errorReportingEnabled
+        GravitySDK.instance.errorReportingEnabled = false
         val callbacks = CopyOnWriteArrayList<TrackingEvent>()
         val key = "offline-device-${UUID.randomUUID()}"
         fun initialize() {
@@ -89,7 +88,7 @@ class OfflineEventQueueDeviceWireTest {
             GravitySDK.instance.clearQueue()
             GravitySDK.instance.dispose()
             server.stop()
-            Logger.errorReportingEnabled = reporting
+            GravitySDK.instance.errorReportingEnabled = reporting
         }
     }
 }
