@@ -39,13 +39,21 @@ internal class EventQueuePause(
 
     private val signals = AtomicInteger()
     private var current: PauseKind? = null
+    private var startedAtMillis = 0L
     private var deadline = 0L
     private var networkStep = 0
     private var serverStep = 0
     private var configurationStep = 0
+    private var serverOverload = false
 
     /** The running pause, or null once it has ended. */
     val kind: PauseKind? get() { settle(clock()); return current }
+
+    /** The current pause's start on [clock], or null once it has ended. */
+    val startedAt: Long? get() { settle(clock()); return startedAtMillis.takeIf { current != null } }
+
+    /** Whether an overload answer protects the running pause from an `/event` delivery. */
+    val isServerOverload: Boolean get() { settle(clock()); return current != null && serverOverload }
 
     /** How long the queue still waits; 0 when no pause is running. */
     fun remainingMillis(): Long {
@@ -60,9 +68,15 @@ internal class EventQueuePause(
     }
 
     /** A server failure (408, 429 or 5xx without `Retry-After`) or a local exception. */
-    fun server() {
-        if (begin(PauseKind.SERVER) { delay(SERVER_STEPS, serverStep, SERVER_CAP) }) serverStep = next(serverStep, SERVER_STEPS)
+    fun server(overload: Boolean = false) {
+        if (begin(PauseKind.SERVER) { serverDelay(serverStep) }) {
+            serverStep = next(serverStep, SERVER_STEPS)
+        }
+        if (overload && current != null) serverOverload = true
     }
+
+    /** A jittered server delay for [step], shared by the queue and personal retries. */
+    fun serverDelay(step: Int): Long = delay(SERVER_STEPS, step, SERVER_CAP)
 
     /**
      * The server asked to wait [millis] (429 or 503 with `Retry-After`, already clamped). Not a
@@ -105,7 +119,7 @@ internal class EventQueuePause(
     fun liftForFlush(): Boolean {
         settle(clock())
         if (current == PauseKind.RETRY_AFTER) return false
-        current = null
+        endPause()
         return true
     }
 
@@ -118,14 +132,19 @@ internal class EventQueuePause(
         settle(clock())
         networkStep = 0
         configurationStep = 0
-        if (current == PauseKind.NETWORK || current == PauseKind.CONFIGURATION) current = null
+        if (current == PauseKind.NETWORK || current == PauseKind.CONFIGURATION) endPause()
     }
 
-    /** A deferred send was delivered: the network, server and configuration ladders start over. */
+    /** A queued delivery or an online 2xx ending a server or configuration pause restarts the ladders. */
     fun delivered() {
         networkStep = 0
         serverStep = 0
         configurationStep = 0
+    }
+
+    private fun endPause() {
+        current = null
+        serverOverload = false
     }
 
     // getAndUpdate requires API 24; the same atomic merge on minSdk 21.
@@ -141,12 +160,12 @@ internal class EventQueuePause(
         val pending = signals.getAndSet(0)
         if (pending and (NETWORK_RECOVERED or CONFIGURATION_CHANGED) != 0) {
             networkStep = 0
-            if (current == PauseKind.NETWORK) current = null
+            if (current == PauseKind.NETWORK) endPause()
         }
-        if (pending and CONFIGURATION_CHANGED != 0 && current == PauseKind.CONFIGURATION) current = null
+        if (pending and CONFIGURATION_CHANGED != 0 && current == PauseKind.CONFIGURATION) endPause()
         val kind = current ?: return
         val left = deadline - now
-        if (left <= 0) { current = null; return }
+        if (left <= 0) { endPause(); return }
         val cap = cap(kind)
         if (left > cap) deadline = now + cap
     }
@@ -165,7 +184,9 @@ internal class EventQueuePause(
         val end = now + delay()
         if (!replaceable && deadline >= end) return false
         current = kind
+        startedAtMillis = now
         deadline = end
+        serverOverload = false
         return true
     }
 

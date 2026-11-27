@@ -38,7 +38,12 @@ internal data class EventFailure(
     val status: Int? = null,
     val retryAfterMillis: Long? = null,
     val tls: Boolean = false,
-)
+) {
+    val overload: Boolean get() = kind == EventFailureKind.SERVER && when (status) {
+        408, 429, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530 -> true
+        else -> false
+    }
+}
 
 /** Shortest pause a `Retry-After` header can ask for. */
 internal const val MIN_RETRY_AFTER_MILLIS = 1_000L

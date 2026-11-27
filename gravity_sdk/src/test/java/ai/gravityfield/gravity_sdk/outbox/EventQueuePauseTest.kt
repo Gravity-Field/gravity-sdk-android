@@ -7,6 +7,44 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class EventQueuePauseTest {
+    @Test fun aNewConfigurationPauseDoesNotInheritOverloadProtection() {
+        var tick = 0L
+        val p = EventQueuePause({ tick }, { 0.5 })
+        p.server(overload = true)
+        assertTrue(p.isServerOverload)
+        assertEquals(5_000L, p.remainingMillis())
+        tick = 1_000L
+        p.configuration()
+        assertEquals(PauseKind.CONFIGURATION, p.kind)
+        assertEquals(60_000L, p.remainingMillis())
+        assertFalse(p.isServerOverload)
+    }
+
+    @Test fun overloadProtectionEndsWithTheConfigurationPause() {
+        for ((end, expected) in listOf("timer" to 120_000L, "flush" to 120_000L,
+                "configuration" to 120_000L, "clear" to 60_000L)) {
+            var tick = 0L
+            val p = EventQueuePause({ tick }, { 0.5 })
+            p.configuration()
+            tick = 1_000L
+            p.server(overload = true)
+            assertEquals(PauseKind.CONFIGURATION, p.kind)
+            assertTrue(p.isServerOverload)
+            assertEquals(59_000L, p.remainingMillis())
+            when (end) {
+                "timer" -> tick = 60_000L
+                "flush" -> assertTrue(p.liftForFlush())
+                "configuration" -> p.configurationChanged()
+                "clear" -> p.liftClientPauses()
+            }
+            assertNull(p.kind)
+            assertFalse(p.isServerOverload)
+            p.configuration()
+            assertEquals(end, expected, p.remainingMillis())
+            assertFalse("A new pause must not inherit overload protection: $end", p.isServerOverload)
+        }
+    }
+
     private var t = 0L
     private fun pause(random: () -> Double = { 0.5 }) = EventQueuePause({ t }, random)
 

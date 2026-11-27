@@ -30,16 +30,22 @@ internal data class EventDeliveryResponse(val status: Int, val body: String, val
  * - a network failure pauses the queue ([EventQueuePause.network]) and is not counted;
  * - a server failure or a local exception counts an attempt of the entry and pauses the queue
  *   ([EventQueuePause.server]). The entry is dropped only once it has [MAX_SERVER_ATTEMPTS]
- *   attempts and its first one is [SERVER_BUDGET_MILLIS] old;
+ *   attempts and its first one is [SERVER_BUDGET_MILLIS] old. After a marked failure followed
+ *   by another `/event` delivery, it retries on its own server ladder without pausing the queue,
+ *   while that delivery is within [EVIDENCE_WINDOW_MILLIS]. Overload (408, 429 without
+ *   `Retry-After`, 502, 503, 504, Cloudflare 520–527 and 530) always pauses the whole queue and sets no mark;
  * - 429 or 503 with `Retry-After` waits exactly that long ([EventQueuePause.retryAfter]) and
  *   counts nothing;
- * - a configuration failure (401, 403, 404, 407, 3xx) pauses the whole queue
- *   ([EventQueuePause.configuration]); nothing is counted or dropped, an online event included
- *   (decision 5);
+ * - a configuration failure (401, 403, 404, 407, 3xx) marks the entry in memory and pauses the
+ *   whole queue ([EventQueuePause.configuration]), an online event included (decision 5).
+ *   Unmarked entries are tried first; a marked entry refused again after another `/event`
+ *   delivery within [EVIDENCE_WINDOW_MILLIS] is dropped alone as rejected, without a pause;
  * - a refused event (other 4xx) is dropped alone, and the queue goes on.
  * Only a pause's own end, a host flush (not for `Retry-After`, decision 4) or, for a network
  * pause, a successful request or the return to the foreground let the queue send again; a new
  * key, section or route ([onConfigurationChanged]) also ends a configuration or network pause.
+ * An online `/event` delivery sent after the pause began also ends a configuration pause or a
+ * server pause caused by 500-class or local failures, but never an overload pause.
  * An online send is one attempt: a server failure is the entry's first attempt and its first
  * server failure time (decision 8), and the queue is not drained right after it. A body over
  * [MAX_PERSISTED_BODY_BYTES] is never written: one online attempt (row 12). An event whose write
@@ -92,6 +98,8 @@ internal class EventOutbox(
         /** How old the entry's first server failure must be before the retry budget can drop it. */
         internal const val SERVER_BUDGET_MILLIS = 86_400_000L
 
+        internal const val EVIDENCE_WINDOW_MILLIS = 600_000L
+
         /**
          * 2026-01-01T00:00:00Z. A wall clock before it is taken as not set yet (a device that has
          * not synced its time): creation times are not clamped to it, so entries keep theirs. A
@@ -135,6 +143,15 @@ internal class EventOutbox(
     // The route ([routeChanged]) this queue last saw.
     private var route: String? = null
     private val state = Mutex()
+    private data class FailureMark(
+        val markedAt: Long,
+        val kind: EventFailureKind,
+        val personalStep: Int = 0,
+        val retryAt: Long? = null,
+    )
+    // Failures and /event delivery evidence on [retryClock]; guarded by [state], never persisted.
+    private val refusalMarks = HashMap<String, FailureMark>()
+    private var lastEventDeliveredAt: Long? = null
     private val drain = Mutex()
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     // Signalled when the app goes to the background: the idle loop drops its timer.
@@ -249,7 +266,10 @@ internal class EventOutbox(
                 if (!queueEnabled()) null
                 else if (storageFailures > 0 && storageRetryAt > retryClock()) storageRetryAt - retryClock()
                 else if (!loaded || dirty || staged.isNotEmpty()) 1000L
-                else if (entries.any { it.id !in fresh }) pause.remainingMillis().coerceAtLeast(1L)
+                else if (entries.any { it.id !in fresh &&
+                    (refusalMarks[it.id]?.retryAt?.let { retryAt -> retryAt <= retryClock() } ?: true) }) {
+                    pause.remainingMillis().coerceAtLeast(1L)
+                }
                 else null
             }
             idleWaitForTests?.invoke(wait)
@@ -346,15 +366,20 @@ internal class EventOutbox(
         val configuration = configurationGeneration.get()
         var response: EventDeliveryResponse? = null
         var error: Exception? = null
+        val sentAt = retryClock()
         try {
             response = send(entry)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure }
         val failure = classifyEventDelivery(response, error, now())
-            ?: return response?.body?.takeIf { generation == owner }
+        if (failure == null) return state.withLock {
+            if (generation != owner) return@withLock null
+            recordDelivery(configuration, sentAt)
+            response?.body
+        }
         val retried = failure.kind != EventFailureKind.REJECTED && state.withLock { writeAgain(entry, owner) }
         when {
-            retried -> settle(entry, owner, configuration, response, error, drops, deferred = false)
+            retried -> settle(entry, owner, configuration, sentAt, response, error, drops, deferred = false)
             generation == owner -> reportUnqueued(response, error, drops)
             // Cleared during the send: the answer is ignored, as in [settle]; only a TLS or local
             // failure, which is about the device, is still reported.
@@ -495,6 +520,9 @@ internal class EventOutbox(
      * no pause or attempt count. A rejection is the event's own report, not a queue drop (row 14).
      */
     private suspend fun sendWithoutQueue(entry: QueuedEvent): String? {
+        val owner = generation
+        val configuration = configurationGeneration.get()
+        val sentAt = retryClock()
         val response = try {
             send(entry)
         } catch (error: CancellationException) { throw error }
@@ -502,7 +530,11 @@ internal class EventOutbox(
             reportUnqueued(null, error)
             return null
         }
-        if (response.status in 200..299) return response.body
+        if (response.status in 200..299) return state.withLock {
+            if (generation != owner) return@withLock null
+            recordDelivery(configuration, sentAt)
+            response.body
+        }
         reportUnqueued(response, null)
         return null
     }
@@ -526,7 +558,7 @@ internal class EventOutbox(
         }
     }
 
-    private data class AttemptResult(val body: String? = null, val stop: Boolean = false)
+    private data class AttemptResult(val body: String? = null, val stop: Boolean = false, val personalRetry: Boolean = false)
 
     /**
      * One pass. The prune's drops go out as soon as it is done (a paced pass over a long queue
@@ -539,6 +571,7 @@ internal class EventOutbox(
         try {
             var pruned = false
             var sent = false
+            val attempted = mutableSetOf<String>()
             // When the previous send of this pass began, on [retryClock].
             var lastSendAt: Long? = null
             while (queueEnabled()) {
@@ -547,7 +580,11 @@ internal class EventOutbox(
                     if (!force && storageFailures > 0 && storageRetryAt > retryClock()) return@withLock null
                     if (!persistSafely()) return@withLock null
                     if (pause.remainingMillis() > 0) return@withLock null
-                    val head = entries.firstOrNull { it.id !in fresh }
+                    val currentTime = retryClock()
+                    fun eligible(entry: QueuedEvent): Boolean = entry.id !in fresh && entry.id !in attempted &&
+                        (refusalMarks[entry.id]?.retryAt?.let { it <= currentTime } ?: true)
+                    val head = entries.firstOrNull { eligible(it) && it.id !in refusalMarks }
+                        ?: entries.firstOrNull { eligible(it) }
                         ?: return@withLock null
                     head to generation
                 }
@@ -565,7 +602,9 @@ internal class EventOutbox(
                 }
                 sent = true
                 lastSendAt = retryClock()
-                if (attempt(lease.first, lease.second, passDrops, deferred = true).stop) return
+                val result = attempt(lease.first, lease.second, passDrops, deferred = true)
+                if (result.stop) return
+                if (result.personalRetry) attempted += lease.first.id
             }
         } finally { reportDrops(passDrops) }
     }
@@ -604,6 +643,7 @@ internal class EventOutbox(
         val configuration = configurationGeneration.get()
         var response: EventDeliveryResponse? = null
         var error: Exception? = null
+        val sentAt = retryClock()
         try {
             response = if (deferred) replay(entry) { proposed -> resolveBody(entry.id, proposed, owner)?.entry } else send(entry)
         } catch (cancelled: CancellationException) {
@@ -613,15 +653,16 @@ internal class EventOutbox(
         } catch (failure: Exception) {
             error = failure
         }
-        return settle(entry, owner, configuration, response, error, drops, deferred)
+        return settle(entry, owner, configuration, sentAt, response, error, drops, deferred)
     }
 
     /**
      * Applies the outcome of one send of the queued [entry] ([response] or [error]; neither when
-     * nothing went on the wire). [configuration] is [configurationGeneration] before the send.
+     * nothing went on the wire). [configuration] is [configurationGeneration] before the send;
+     * [sentAt] is its start on [retryClock].
      */
     private suspend fun settle(
-        entry: QueuedEvent, owner: Long, configuration: Long, response: EventDeliveryResponse?, error: Exception?,
+        entry: QueuedEvent, owner: Long, configuration: Long, sentAt: Long, response: EventDeliveryResponse?, error: Exception?,
         drops: DropSummary, deferred: Boolean,
     ): AttemptResult {
         // Row 17: nothing went on the wire (the anonymous event's session could not be prepared).
@@ -629,10 +670,17 @@ internal class EventOutbox(
         val failure = if (notSent) null else classifyEventDelivery(response, error, now())
         // Server failures are not reported one by one (row 3); a drop goes into the summary.
         if (failure?.tls == true) report(QueueReport.Tls)
-        if (failure?.kind == EventFailureKind.LOCAL) report(QueueReport.LocalFailure(failureDescription(response, error)))
+        var reportLocal = failure?.kind == EventFailureKind.LOCAL
         var incident: QueueReport? = null
         val result = state.withLock {
-            if (generation != owner || entries.none { it.id == entry.id }) return@withLock AttemptResult(stop = true)
+            if (generation != owner) return@withLock AttemptResult(stop = true)
+            val present = entries.any { it.id == entry.id }
+            // Eviction during an online send does not undo the server's outcome. A clear still
+            // invalidates it above; other failures of a missing entry keep their old behaviour.
+            if (!present && (deferred || notSent || (failure != null &&
+                failure.kind != EventFailureKind.SERVER && failure.kind != EventFailureKind.LOCAL))) {
+                return@withLock AttemptResult(stop = true)
+            }
             when {
                 notSent || failure?.kind == EventFailureKind.NETWORK -> {
                     // Online callers share one pause: no replay storm, no step per caller.
@@ -640,9 +688,9 @@ internal class EventOutbox(
                     AttemptResult(stop = true)
                 }
                 failure == null -> {
-                    if (deferred) { pause.delivered(); reportedIncidents.clear() }
-                    remove(entry.id)
-                    AttemptResult(response?.body)
+                    recordDelivery(configuration, sentAt, deferred)
+                    if (present) remove(entry.id)
+                    AttemptResult(response?.body.takeIf { present })
                 }
                 failure.kind == EventFailureKind.REJECTED -> {
                     drops.add(DropReason.REJECTED, status = failure.status)
@@ -658,12 +706,20 @@ internal class EventOutbox(
                     }
                     AttemptResult(stop = true)
                 }
-                // Not this entry's fault: every entry would get the same answer. Nothing is counted
-                // or dropped, and an online event stays queued (decision 5).
+                // A first refusal may be a general outage. Only a later /event delivery followed
+                // by this entry's repeated refusal proves it can be rejected alone.
                 failure.kind == EventFailureKind.CONFIGURATION -> {
                     // The key or route changed while this was on the wire: the new setup is tried
                     // at once (the pass goes on; an online entry is released to the woken queue).
                     if (configurationGeneration.get() != configuration) return@withLock AttemptResult(stop = !deferred)
+                    val previous = refusalMarks[entry.id]
+                    val currentTime = retryClock()
+                    if (sandwich(previous, currentTime)) {
+                        drops.add(DropReason.REJECTED, status = failure.status)
+                        remove(entry.id)
+                        return@withLock AttemptResult()
+                    }
+                    refusalMarks[entry.id] = FailureMark(currentTime, failure.kind, previous?.personalStep ?: 0)
                     pause.configuration()
                     if (pause.kind == PauseKind.CONFIGURATION) {
                         incident = QueueReport.ConfigurationPause(failure.status ?: 0)
@@ -672,9 +728,25 @@ internal class EventOutbox(
                 }
                 // SERVER and LOCAL.
                 else -> {
+                    val currentTime = retryClock()
+                    val previous = refusalMarks[entry.id]
+                    val currentConfiguration = configurationGeneration.get() == configuration
+                    val sticky = previous != null && previous.personalStep > 0 &&
+                        (previous.kind == EventFailureKind.SERVER || previous.kind == EventFailureKind.LOCAL) && freshEvidence(currentTime)
+                    val personal = present && !failure.overload && currentConfiguration && (sandwich(previous, currentTime) || sticky)
                     if (countFailure(entry.id, drops, failureDescription(response, error))) return@withLock AttemptResult()
+                    if (personal) reportLocal = false
+                    if (failure.overload) {
+                        if (currentConfiguration) refusalMarks[entry.id]?.let { refusalMarks[entry.id] = it.copy(retryAt = null) }
+                    } else if (currentConfiguration && entries.any { it.id == entry.id }) {
+                        val step = previous?.personalStep ?: 0
+                        refusalMarks[entry.id] = FailureMark(currentTime, failure.kind,
+                            personalStep = if (personal) (step + 1).coerceAtMost(EventQueuePause.SERVER_STEPS.lastIndex) else step,
+                            retryAt = if (personal) currentTime + pause.serverDelay(step) else null)
+                    }
+                    if (personal) return@withLock AttemptResult(personalRetry = true)
                     // A running server pause keeps its step and end; a longer pause of another kind stays.
-                    pause.server()
+                    pause.server(overload = failure.overload)
                     if (!deferred && failure.kind != EventFailureKind.LOCAL && pause.kind == PauseKind.SERVER &&
                         reportedIncidents.add(PauseKind.SERVER)) {
                         incident = QueueReport.ServerIncident(failure.status, null)
@@ -683,16 +755,39 @@ internal class EventOutbox(
                 }
             }
         }
+        if (reportLocal) report(QueueReport.LocalFailure(failureDescription(response, error)))
         incident?.let(::report)
         return result
     }
 
     private fun remove(id: String) {
         entries = entries.filterNot { it.id == id }
+        refusalMarks.remove(id)
         // After a 2xx the server has the event: a failed removal may resend it (row 21).
         markDirty(StorageOperation.DELETE)
         persistSafely()
     }
+
+    /** Records only this setup's /event deliveries; a later send can end its refusal pause. */
+    private fun recordDelivery(configuration: Long, sentAt: Long, deferred: Boolean = false) {
+        if (configurationGeneration.get() != configuration) return
+        lastEventDeliveredAt = maxOf(lastEventDeliveredAt ?: sentAt, sentAt)
+        val kind = pause.kind
+        val refusalPause = kind == PauseKind.CONFIGURATION || kind == PauseKind.SERVER
+        if (pause.isServerOverload || (refusalPause && pause.startedAt?.let { sentAt > it } != true)) return
+        if (refusalPause) pause.liftForFlush()
+        if (deferred || refusalPause) {
+            pause.delivered()
+            reportedIncidents.clear()
+        }
+        if (refusalPause) wake()
+    }
+
+    private fun freshEvidence(currentTime: Long): Boolean =
+        lastEventDeliveredAt?.let { currentTime - it <= EVIDENCE_WINDOW_MILLIS } ?: false
+
+    private fun sandwich(mark: FailureMark?, currentTime: Long): Boolean =
+        mark != null && lastEventDeliveredAt?.let { it > mark.markedAt } == true && freshEvidence(currentTime)
 
     /**
      * Counts a server failure or local exception against the stored entry [id] (the stored
@@ -770,7 +865,11 @@ internal class EventOutbox(
         val next = valid.takeLast(configuration.maxEntries)
         pruneDrops.add(DropReason.OVERFLOW, valid.size - next.size)
         // Expiry and overflow only remove entries.
-        if (next != entries) { entries = next; markDirty(StorageOperation.DELETE) }
+        if (next != entries) {
+            entries = next
+            refusalMarks.keys.retainAll(next.mapTo(HashSet()) { it.id })
+            markDirty(StorageOperation.DELETE)
+        }
         if (dirty) store.write(entries)
         saved()
         true
