@@ -281,11 +281,18 @@ internal class EventOutbox(
                 if (!queueEnabled()) null
                 else if (storageFailures > 0 && storageRetryAt > retryClock()) storageRetryAt - retryClock()
                 else if (!loaded || dirty || staged.isNotEmpty()) 1000L
-                else if (entries.any { it.id !in fresh &&
-                    (refusalMarks[it.id]?.retryAt?.let { retryAt -> retryAt <= retryClock() } ?: true) }) {
-                    pause.remainingMillis().coerceAtLeast(1L)
+                else {
+                    val pending = entries.filter { it.id !in fresh }
+                    if (pending.isEmpty()) null
+                    else {
+                        val paused = pause.remainingMillis()
+                        if (paused > 0) paused
+                        else {
+                            val currentTime = retryClock()
+                            pending.minOf { (refusalMarks[it.id]?.retryAt ?: currentTime) - currentTime }.coerceAtLeast(1L)
+                        }
+                    }
                 }
-                else null
             }
             idleWaitForTests?.invoke(wait)
             val woken = if (wait == null) wakeupOrBackground()
