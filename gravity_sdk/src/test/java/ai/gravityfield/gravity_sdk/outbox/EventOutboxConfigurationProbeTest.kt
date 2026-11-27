@@ -551,4 +551,166 @@ class EventOutboxConfigurationProbeTest {
         }
     }
 
+    @Test fun configurationChangeResetsMarksAndEvidence() = runBlocking {
+        for ((code, delay) in listOf(403 to 60_000L, 500 to 5_000L)) {
+            val f = Fixture("X", "A")
+            f.answer = { if (it.body == "X") status(code) else ok() }
+            f.pass()
+            if (code == 500) { f.endPause(); f.pass(); assertNotNull(f.retryAt("X")) }
+            else { f.tick++; f.queue.submit("N", f.wall) }
+            assertEquals(1, f.marks().size)
+            assertNotNull(f.evidence())
+            val before = f.store.entries.first().attempts
+            f.queue.onConfigurationChanged()
+            f.queue.pendingCount() // The next state lock applies a change signalled from any thread.
+            assertTrue(f.marks().isEmpty())
+            assertNull(f.evidence())
+            assertEquals(before, f.store.entries.first().attempts)
+            f.pass()
+            assertEquals(delay, f.queue.pauseRemainingMillis())
+            assertNull(f.retryAt("X"))
+            assertTrue(f.drops().isEmpty())
+        }
+    }
+
+    @Test fun clearQueueResetsMarksAndEvidence() = runBlocking {
+        val f = Fixture("X", "A")
+        f.answer = { if (it.body == "X") status(500) else ok() }
+        f.pass(); f.endPause(); f.pass()
+        assertNotNull(f.retryAt("X")); assertNotNull(f.evidence())
+        f.queue.clear()
+        assertTrue(f.store.entries.isEmpty())
+        assertTrue(f.marks().isEmpty())
+        assertNull(f.evidence())
+        f.answer = { status(403) }
+        assertNull(f.queue.submit("new", f.wall))
+        assertEquals(60_000L, f.queue.pauseRemainingMillis())
+        assertEquals(f.store.entries.single().id, f.marks().keys.single())
+        assertTrue(f.drops().isEmpty())
+    }
+
+    @Test fun staleGenerationAnswerSetsNoMark() = runBlocking {
+        for (code in listOf(403, 200)) {
+            val f = Fixture("A")
+            f.pass()
+            f.answer = { ok() }; f.queue.submit("evidence", f.wall)
+            val entered = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val reservation = f.queue.reserve("probe", f.wall, f.queue.epoch)!!
+            f.answer = { entered.complete(Unit); answer.await(); status(code) }
+            val send = async(Dispatchers.Unconfined) { f.queue.sendReserved(reservation, "probe") }
+            try {
+                entered.await()
+                f.queue.onConfigurationChanged()
+                assertNull(f.queue.pauseKind())
+                answer.complete(Unit)
+                send.await()
+                assertTrue(f.marks().isEmpty())
+                assertNull("A stale 2xx is not this setup's evidence", f.evidence())
+                assertNull(f.queue.pauseKind())
+                assertTrue(f.drops().isEmpty())
+            } finally { answer.complete(Unit); f.queue.release(reservation) }
+        }
+    }
+
+    @Test fun clearDuringProbeFlightLeavesNoMark() = runBlocking {
+        for (code in listOf(403, 200)) {
+            val f = Fixture("A")
+            f.pass()
+            f.answer = { ok() }; f.queue.submit("evidence", f.wall)
+            val entered = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            f.answer = { entered.complete(Unit); answer.await(); status(code) }
+            val send = async(Dispatchers.Unconfined) { f.queue.submit("probe", f.wall) }
+            entered.await(); f.queue.clear(); answer.complete(Unit)
+            assertNull(send.await())
+            assertTrue(f.store.entries.isEmpty())
+            assertTrue(f.marks().isEmpty())
+            assertNull(f.evidence())
+            assertNull(f.queue.pauseKind())
+            assertTrue(f.drops().isEmpty())
+        }
+    }
+
+    @Test fun clearDuringUnqueuedDeliveryIgnoresItsEvidence() = runBlocking {
+        val f = Fixture("A")
+        f.pass()
+        val entered = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        f.settings = OfflineQueueSettings(enabled = false)
+        f.answer = { entered.complete(Unit); answer.await(); ok() }
+        val send = async(Dispatchers.Unconfined) { f.queue.submit("N", f.wall) }
+        entered.await(); f.queue.clear(); answer.complete(Unit)
+        assertNull(send.await())
+        assertTrue(f.marks().isEmpty())
+        assertNull(f.evidence())
+        assertNull(f.queue.pauseKind())
+    }
+
+    @Test fun clearBeforeUnqueuedSendKeepsTheCallersOriginalEpoch() = runBlocking {
+        lateinit var queue: EventOutbox
+        var clearBeforeSend = true
+        queue = EventOutbox(MemoryEventQueueStore(), {
+            // The initial epoch check has released state; emulate a clear on another thread
+            // before the disabled-queue send starts.
+            if (clearBeforeSend) { clearBeforeSend = false; runBlocking { queue.clear() } }
+            OfflineQueueSettings(enabled = false)
+        }, { ok() }, dispatcher = Dispatchers.Unconfined, retryClock = { 1L })
+        assertNull(queue.submit("N", 1_000L))
+        val evidence = EventOutbox::class.java.getDeclaredField("lastEventDeliveredAt")
+            .apply { isAccessible = true }.get(queue)
+        assertNull(evidence)
+    }
+
+    @Test fun flushIgnoresPersonalTimersAndKeepsProbeOrder() = runBlocking {
+        val f = Fixture("X", "A")
+        f.answer = { if (it.body == "X") status(500) else ok() }
+        f.pass(); f.endPause(); f.pass()
+        for (delay in listOf(15_000L, 45_000L, 120_000L, 300_000L, 900_000L, 1_800_000L)) {
+            f.tick = f.retryAt("X")!!
+            if (f.tick - f.evidence()!! > 600_000L) f.queue.submit("healthy", f.wall)
+            f.pass()
+            assertEquals(delay, f.retryAt("X")!! - f.tick)
+        }
+        val before = f.sent.size
+        f.pass(); assertEquals(before, f.sent.size)
+        val reservation = f.queue.reserve("N", f.wall, f.queue.epoch)!!
+        f.queue.release(reservation)
+        f.answer = { ok() }
+        f.queue.flush()
+        assertEquals(listOf("N", "X"), f.sent.drop(before))
+        assertTrue(f.store.entries.isEmpty())
+        assertTrue(f.marks().isEmpty())
+    }
+
+    @Test fun flushPreservesPersonalStepAndRespectsRetryAfter() = runBlocking {
+        val f = Fixture("X", "A")
+        f.answer = { if (it.body == "X") status(500) else ok() }
+        f.pass(); f.endPause(); f.pass()
+        f.queue.flush()
+        assertEquals(3, f.store.entries.single().attempts)
+        assertEquals(15_000L, f.retryAt("X")!! - f.tick)
+        f.answer = { status(429, listOf("60")) }
+        f.queue.submit("rate-limited", f.wall)
+        val before = f.sent.size
+        f.answer = { ok() }; f.queue.flush()
+        assertEquals(before, f.sent.size)
+        assertEquals(PauseKind.RETRY_AFTER, f.queue.pauseKind())
+        assertEquals(60_000L, f.queue.pauseRemainingMillis())
+    }
+
+    @Test fun restartForgetsPersonalTimersButKeepsTheServerBudget() = runBlocking {
+        val f = Fixture("X", "A")
+        f.answer = { if (it.body == "X") status(500) else ok() }
+        f.pass(); f.endPause(); f.pass()
+        assertNotNull(f.retryAt("X"))
+        val first = f.store.entries.single().firstServerFailureAtMillis
+        val restarted = EventOutbox(f.store, { f.settings }, { status(500) }, now = { f.wall },
+            retryClock = { f.tick }, jitter = { 0.5 }, dispatcher = Dispatchers.Unconfined)
+        restarted.flush(force = false)
+        assertEquals(PauseKind.SERVER, restarted.pauseKind())
+        assertEquals(5_000L, restarted.pauseRemainingMillis())
+        assertEquals(3, f.store.entries.single().attempts)
+        assertEquals(first, f.store.entries.single().firstServerFailureAtMillis)
+    }
 }
