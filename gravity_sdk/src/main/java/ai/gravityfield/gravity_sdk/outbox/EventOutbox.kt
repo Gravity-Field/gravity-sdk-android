@@ -340,9 +340,9 @@ internal class EventOutbox(
      * Row 20: the write of [entry] failed, so it is sent once; a failure the queue would retry
      * (network, server, `Retry-After`, configuration, local) writes it once more. Once that write
      * succeeds, the failure counts as the online attempt of a queued entry (pause, attempt,
-     * incident). Otherwise (refused, queue off, too large, second write failed) the failure is
-     * reported as one outside the queue, so it is reported exactly once either way. After a clear
-     * during the send only a TLS or local failure is reported.
+     * incident). Otherwise the failure is reported without a queue pause; a rejection goes into
+     * the drop summary because reserve already tried to store the entry. After a clear during
+     * the send only a TLS or local failure is reported.
      */
     private suspend fun sendThenWrite(entry: QueuedEvent, owner: Long, drops: DropSummary): String? {
         val configuration = configurationGeneration.get()
@@ -357,7 +357,7 @@ internal class EventOutbox(
         val retried = failure.kind != EventFailureKind.REJECTED && state.withLock { writeAgain(entry, owner) }
         when {
             retried -> settle(entry, owner, configuration, response, error, drops, deferred = false)
-            generation == owner -> reportUnqueued(response, error)
+            generation == owner -> reportUnqueued(response, error, drops)
             // Cleared during the send: the answer is ignored, as in [settle]; only a TLS or local
             // failure, which is about the device, is still reported.
             failure.tls -> report(QueueReport.Tls)
@@ -493,8 +493,8 @@ internal class EventOutbox(
     }
 
     /**
-     * One send outside the queue (queue disabled, entry not durable, not the main process): no pause and no attempt
-     * count, but the failure is reported by the same rules as a queued one (row 14).
+     * One send without a queue write (queue disabled, body too large, not the main process):
+     * no pause or attempt count. A rejection is the event's own report, not a queue drop (row 14).
      */
     private suspend fun sendWithoutQueue(entry: QueuedEvent): String? {
         val response = try {
@@ -509,7 +509,8 @@ internal class EventOutbox(
         return null
     }
 
-    private fun reportUnqueued(response: EventDeliveryResponse?, error: Exception?) {
+    /** [drops] belongs to an attempted queue write; its rejected event goes into that summary. */
+    private fun reportUnqueued(response: EventDeliveryResponse?, error: Exception?, drops: DropSummary? = null) {
         val failure = classifyEventDelivery(response, error, now()) ?: return
         when (failure.kind) {
             EventFailureKind.NETWORK -> if (failure.tls) report(QueueReport.Tls)
@@ -518,7 +519,11 @@ internal class EventOutbox(
             // Nothing is paused without the queue: the report says the setup was refused.
             EventFailureKind.CONFIGURATION ->
                 report(QueueReport.ConfigurationRefused(failure.status ?: 0))
-            EventFailureKind.REJECTED -> report(QueueReport.Dropped(DropReason.REJECTED, 1, failure.status))
+            EventFailureKind.REJECTED -> if (drops != null) {
+                drops.add(DropReason.REJECTED, status = failure.status)
+            } else {
+                report(QueueReport.RejectedOutsideQueue(failure.status, failureDescription(response, error)))
+            }
             EventFailureKind.LOCAL -> report(QueueReport.LocalFailure(failureDescription(response, error)))
         }
     }

@@ -530,6 +530,9 @@ internal class GravityRepository(
                 configuration(report.status, "queue paused")
             is QueueReport.ConfigurationRefused ->
                 configuration(report.status, "sent without the queue")
+            is QueueReport.RejectedOutsideQueue -> QueueDiagnostic(EVENT_QUEUE,
+                "Event rejected" + (report.status?.let { ": HTTP $it" } ?: ""), warning,
+                mapOf("error" to QueueReport.boundedDescription(report.error)))
             is QueueReport.LocalFailure -> QueueDiagnostic(EVENT_QUEUE,
                 "Event send failed locally: ${QueueReport.boundedDescription(report.type)}", error)
             is QueueReport.StorageFailure -> QueueDiagnostic(EVENT_QUEUE,

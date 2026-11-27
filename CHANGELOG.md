@@ -36,7 +36,9 @@
 
 - Log a campaign miss (HTTP 404 on `/choose`) at info level with the requested selector, campaign ID or group; it still returns no content and sends no diagnostic report.
 
-- Report `/event` delivery by incident instead of each failed or queued event, also when the queue is disabled or not used: an HTTP 408, 429 or 5xx answer to an online `/event`, or any `Retry-After` pause, is one warning per incident, and retries of queued events are not reported until the event is dropped; a configuration pause is an error, a dropped event (expired, over the limit, out of retries or rejected with HTTP 4xx) goes into one summary with the count, and a local failure, a queue storage failure, a failed removal after a delivery, a body over 64 KB and an unreadable 2xx answer are separate report types, without the event body. Each type is reported at most once per launch; an undelivered report can be tried again within the same ten-attempt minute limit.
+- Report `/event` delivery by incident instead of each failed or queued event, also when the queue is disabled or not used: an HTTP 408, 429 or 5xx answer to an online `/event`, or any `Retry-After` pause, is one warning per incident, and retries of queued events are not reported until the event is dropped; a configuration pause is an error, a dropped event (expired, over the limit or out of retries) goes into one summary with the count, and a local failure, a queue storage failure, a failed removal after a delivery, a body over 64 KB and an unreadable 2xx answer are separate report types, without the event body. Each type is reported at most once per launch; an undelivered report can be tried again within the same ten-attempt minute limit.
+
+- Report rejection of an event sent without a queue write as `Event rejected: HTTP ...` (warning). Stored events and failed reserve writes still produce a dropped-entries summary; neither report includes the event body.
 
 ## 1.3.1
 

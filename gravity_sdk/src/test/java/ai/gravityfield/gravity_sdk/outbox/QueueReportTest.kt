@@ -175,7 +175,7 @@ class QueueReportTest {
             // Nothing is paused without the queue; every refusal reaches the delivery limiter.
             { status(401) } to QueueReport.ConfigurationRefused(401),
             { status(403) } to QueueReport.ConfigurationRefused(403),
-            { status(400) } to QueueReport.Dropped(DropReason.REJECTED, 1, 400),
+            { status(400) } to QueueReport.RejectedOutsideQueue(400, "HTTP 400"),
             { throw IOException("offline") } to null,
             { throw IOException(SSLHandshakeException("x")) } to QueueReport.Tls,
             { throw IllegalStateException("SECRET") } to QueueReport.LocalFailure("IllegalStateException"),

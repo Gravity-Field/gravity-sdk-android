@@ -134,6 +134,64 @@ class EventQueueReportRetryTest {
         assertNull(queue.pauseKind())
     }
 
+    @Test fun eventsSentWithoutTheQueueReportRejectionInsteadOfADrop() = runBlocking {
+        for ((enabled, ownsQueue) in listOf(false to true, true to false)) {
+            val h = harness()
+            val queue = h.queue(settings = OfflineQueueSettings(enabled = enabled), ownsQueue = ownsQueue)
+            h.eventBody = "HTTP-BODY-SECRET"
+            for (status in listOf(400, 413, 422)) {
+                h.eventStatus = status
+                queue.submit("""{"payload":"EVENT-BODY-SECRET"}""", TIME)
+                settleReports()
+            }
+
+            assertEquals(listOf("[EventQueue] Event rejected: HTTP 400"), h.messages())
+            val report = h.payloads().single()
+            assertEquals("warning", report.getString("level"))
+            assertEquals("HTTP 400", report.optJSONObject("extra")?.optString("error"))
+            assertFalse(report.optJSONObject("extra")?.has("count") == true)
+            assertFalse(report.toString().contains("EVENT-BODY-SECRET"))
+            assertFalse(report.toString().contains("HTTP-BODY-SECRET"))
+            assertEquals(0, queue.pendingCount())
+            assertNull(queue.pauseKind())
+        }
+    }
+
+    @Test fun reservedAndWriteFailedOnlineRejectionsAreQueueDropSummaries() = runBlocking {
+        for (writeFails in listOf(false, true)) {
+            val h = harness()
+            val store = MemoryEventQueueStore().apply { if (writeFails) failNextWrites = 1 }
+            val queue = h.queue(store)
+            h.eventStatus = 422
+
+            queue.submit(h.entry().body, TIME)
+            settleReports()
+
+            val dropped = h.payloads().filter { it.getString("message").contains("Event queue dropped entries") }.single()
+            assertEquals("[EventQueue] Event queue dropped entries: HTTP 422", dropped.getString("message"))
+            assertEquals("warning", dropped.getString("level"))
+            assertEquals("1", dropped.getJSONObject("extra").getString("count"))
+            assertTrue(h.messages().none { "Event rejected" in it })
+            assertEquals(0, queue.pendingCount())
+        }
+    }
+
+    @Test fun oversizedBodyThatNeverReachesDiskReportsAnEventRejection() = runBlocking {
+        val h = harness()
+        val store = MemoryEventQueueStore()
+        val queue = h.queue(store)
+        h.eventStatus = 422
+
+        queue.submit("x".repeat(65_537), TIME)
+        settleReports()
+
+        assertEquals(setOf(TOO_LARGE, "[EventQueue] Event rejected: HTTP 422"), h.messages().toSet())
+        assertEquals(2, h.payloads().size)
+        assertTrue(h.payloads().all { it.getString("level") == "warning" })
+        assertEquals(0, store.writes)
+        assertEquals(0, queue.pendingCount())
+    }
+
     @Test fun oversizedBodyRetriesAfter503UntilDelivered() = runBlocking {
         val h = harness(retryFirst = true)
         val queue = h.queue()
@@ -242,10 +300,11 @@ class EventQueueReportRetryTest {
         init { Logger.reportTarget = { repo } }
 
         fun entry() = QueuedEvent(body = """{"user":{"uid":"uid"},"data":[]}""", createdAtMillis = TIME)
-        fun queue(store: MemoryEventQueueStore = MemoryEventQueueStore(), settings: OfflineQueueSettings = OfflineQueueSettings()) =
+        fun queue(store: MemoryEventQueueStore = MemoryEventQueueStore(), settings: OfflineQueueSettings = OfflineQueueSettings(),
+            ownsQueue: Boolean = true) =
             EventOutbox(store, { settings }, { repo.sendQueuedEvent(it, "key") }, now = { TIME },
                 onReport = { repo.reportEventQueue(it) }, replay = { entry, resolve -> repo.sendDeferredEvent(entry, "key", resolve) },
-                retryClock = { tick }, jitter = { 0.5 })
+                retryClock = { tick }, jitter = { 0.5 }, ownsQueue = ownsQueue)
 
         suspend fun unreadableResponse(deferred: Boolean) {
             eventStatus = 200

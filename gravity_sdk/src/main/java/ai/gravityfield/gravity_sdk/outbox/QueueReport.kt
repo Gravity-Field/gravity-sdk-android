@@ -45,6 +45,9 @@ internal sealed class QueueReport {
      */
     data class ConfigurationRefused(val status: Int) : QueueReport()
 
+    /** A non-retryable 4xx rejected an event without a queue write; [error] contains no body. */
+    data class RejectedOutsideQueue(val status: Int?, val error: String) : QueueReport()
+
     /** A send failed on the device; [type] is the exception class name. */
     data class LocalFailure(val type: String) : QueueReport()
 

@@ -96,6 +96,7 @@ class EventQueueDiagnosticsTest {
                 Triple(QueueReport.ServerIncident(429, 120_000L), "[EventQueue] Event delivery failed: HTTP 429 (Retry-After)", "warning") to mapOf("retryAfterMs" to "120000"),
                 Triple(QueueReport.ConfigurationPause(401), "[EventQueue] Event delivery refused by configuration: HTTP 401", "error") to mapOf("context" to "queue paused"),
                 Triple(QueueReport.ConfigurationRefused(307), "[EventQueue] Event delivery refused by configuration: HTTP 307", "error") to mapOf("context" to "sent without the queue"),
+                Triple(QueueReport.RejectedOutsideQueue(400, "HTTP 400"), "[EventQueue] Event rejected: HTTP 400", "warning") to mapOf("error" to "HTTP 400"),
                 Triple(QueueReport.LocalFailure("IllegalStateException"), "[EventQueue] Event send failed locally: IllegalStateException", "error") to emptyMap(),
                 Triple(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException"), "[EventQueue] Event queue storage unavailable: write IOException", "error") to emptyMap(),
                 Triple(QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"), "[EventQueue] Event queue storage unavailable: delete IOException", "warning") to emptyMap(),
@@ -128,6 +129,21 @@ class EventQueueDiagnosticsTest {
             assertEquals(5, extra.getString("errors").split("; ").size)
             assertTrue(extra.getString("errors").length <= 5 * (QueueReport.MAX_DESCRIPTION_LENGTH + 2))
             assertClean(logs() + h.reports.toString())
+        } finally { h.close() }
+    }
+
+    @Test fun unqueuedRejectionDescriptionIsBoundedAndSanitized() = runBlocking {
+        val h = Harness()
+        try {
+            h.report(QueueReport.RejectedOutsideQueue(400,
+                "HTTP 400 https://user:URL-SECRET@host.test/path " + "x".repeat(2_000)))
+            h.joinReports()
+            val report = h.reports.single()
+            assertEquals("[EventQueue] Event rejected: HTTP 400", report.getString("message"))
+            val description = report.optJSONObject("extra")?.optString("error").orEmpty()
+            assertTrue(description, description.startsWith("HTTP 400"))
+            assertTrue("Rejection description is bounded to 200 characters", description.length <= 200)
+            assertClean(report.toString() + logs())
         } finally { h.close() }
     }
 
