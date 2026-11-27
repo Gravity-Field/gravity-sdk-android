@@ -40,8 +40,8 @@ internal sealed class QueueReport {
 
     /**
      * The server refused the SDK's configuration for an event sent without the queue (queue
-     * disabled, entry not durable): nothing is paused. Its diagnostic type is separate from
-     * [ConfigurationPause] under the error reporter's delivery limiter.
+     * disabled, entry not durable): nothing is paused. Shares the diagnostic type of
+     * [ConfigurationPause] for the same HTTP class; queue state goes to the report's extra.
      */
     data class ConfigurationRefused(val status: Int) : QueueReport()
 

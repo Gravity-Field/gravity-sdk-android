@@ -135,6 +135,26 @@ class ErrorReportLimiterTest {
         assertNull(l.begin("[Repository] POST failed: HTTP 502 /event", ""))   // 5xx is one type
         assertNotNull(l.begin("[Repository] POST failed: HTTP 400 /event", "")) // 4xx is another type
     }
+    @Test fun explicitHttpClassesShareTheTypeOfTheirStatuses() {
+        val limiter = Clock().limiter()
+        limiter.complete(requireNotNull(limiter.begin("[X] HTTP 3xx", "")), ReportOutcome.DELIVERED)
+        assertNull(limiter.begin("[X] HTTP 302", ""))
+        limiter.complete(requireNotNull(limiter.begin("[X] HTTP 401", "")), ReportOutcome.DELIVERED)
+        assertNull(limiter.begin("[X] HTTP 403", ""))
+        assertNull(limiter.begin("[X] HTTP 4xx", ""))
+        assertNotNull(limiter.begin("[X] HTTP 503", ""))
+    }
+    @Test fun arrowHttpStatusesKeepTheirClassInAnyMessage() {
+        val limiter = Clock().limiter()
+        limiter.complete(requireNotNull(limiter.begin("[X] request -> 401 failed", "")), ReportOutcome.DELIVERED)
+        assertNull(limiter.begin("[X] request -> 403 failed", ""))
+        val server = limiter.begin("[X] request -> 503 failed", "")
+        assertNotNull("Arrow 5xx must not share the delivered 4xx type", server)
+        limiter.complete(requireNotNull(server), ReportOutcome.DELIVERED)
+        assertNull(limiter.begin("[X] request -> 502 failed", ""))
+        assertNull(limiter.begin("[X] request -> 4xx failed", ""))
+        assertNull(limiter.begin("[X] request -> 5xx failed", ""))
+    }
     @Test fun fingerprintStripsIdsAndDigitsButKeepsStatusClass() {
         assertEquals("[Repository] campaign <id> failed after # ms: HTTP 5xx",
             ErrorReportLimiter.fingerprintFor("[Repository] campaign 3f2a9c1e7b8d failed after 5012 ms: HTTP 503"))

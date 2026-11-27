@@ -501,6 +501,9 @@ internal class GravityRepository(
     internal fun reportEventQueue(report: QueueReport): kotlinx.coroutines.Job? {
         val warning = LogMessageLevel.WARNING
         val error = LogMessageLevel.ERROR
+        fun configuration(status: Int, context: String) = QueueDiagnostic(EVENT_QUEUE,
+            "Event delivery refused by configuration: HTTP ${if (status == 0) "3xx" else status.toString()}",
+            error, mapOf("context" to context))
         val (prefix, text, level, extra) = when (report) {
             is QueueReport.Dropped -> {
                 val reason = report.reason.wire + (report.status?.let { " $it" } ?: "")
@@ -516,9 +519,9 @@ internal class GravityRepository(
                     (if (report.retryAfterMillis != null) " (Retry-After)" else ""),
                 warning, report.retryAfterMillis?.let { mapOf("retryAfterMs" to it.toString()) }.orEmpty())
             is QueueReport.ConfigurationPause ->
-                QueueDiagnostic(EVENT_QUEUE, "Event queue paused: HTTP ${report.status}", error)
+                configuration(report.status, "queue paused")
             is QueueReport.ConfigurationRefused ->
-                QueueDiagnostic(EVENT_QUEUE, "Event delivery refused by configuration: HTTP ${report.status}", error)
+                configuration(report.status, "sent without the queue")
             is QueueReport.LocalFailure -> QueueDiagnostic(EVENT_QUEUE,
                 "Event send failed locally: ${QueueReport.boundedDescription(report.type)}", error)
             is QueueReport.StorageFailure -> QueueDiagnostic(EVENT_QUEUE,

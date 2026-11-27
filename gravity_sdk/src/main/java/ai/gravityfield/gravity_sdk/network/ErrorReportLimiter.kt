@@ -35,13 +35,15 @@ internal class ErrorReportLimiter(
         private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         private val objectHash = Regex("@[0-9a-f]+\\b")
         private val hexId = Regex("\\b(?=[0-9a-fA-F]*\\d)[0-9a-fA-F]{8,}\\b")
-        // `HTTP 503`, Ktor's `invalid: 503 Service Unavailable` (reason phrase dropped), other digits.
-        private val statusOrDigits = Regex("HTTP ([1-5])\\d\\d\\b|: ([1-5])\\d\\d [A-Z][A-Za-z' -]*[A-Za-z]|\\d+")
+        // Preserve status classes in HTTP/arrow texts, including an already classified redirect.
+        // Ktor's `invalid: 503 Service Unavailable` also loses the reason phrase.
+        private val statusOrDigits = Regex("\\bHTTP ([1-5])(?:\\d\\d|xx)\\b|-> ([1-5])(?:\\d\\d|xx)\\b|: ([1-5])\\d\\d [A-Z][A-Za-z' -]*[A-Za-z]|\\d+")
 
         /**
          * The type of a report: [message] (already sanitized, with its `[section]` prefix) with
          * UUIDs and hex ids of eight or more characters that contain a digit replaced by `<id>`,
          * object hash codes (`Foo@d716361`) by `@<hash>`, `HTTP 503` by its class `HTTP 5xx`,
+         * `-> 503` by `-> 5xx` (explicit classes such as `HTTP 3xx` stay unchanged),
          * Ktor's `: 503 Service Unavailable` by `: 5xx`, and every other run of digits by `#`.
          * All 5xx stay one type, while a lasting 4xx is not hidden behind an earlier 5xx.
          */
@@ -52,7 +54,8 @@ internal class ErrorReportLimiter(
                 .replace(hexId, "<id>")
                 .replace(statusOrDigits) { m ->
                     m.groups[1]?.let { "HTTP ${it.value}xx" }
-                        ?: m.groups[2]?.let { ": ${it.value}xx" }
+                        ?: m.groups[2]?.let { "-> ${it.value}xx" }
+                        ?: m.groups[3]?.let { ": ${it.value}xx" }
                         ?: "#"
                 }
     }

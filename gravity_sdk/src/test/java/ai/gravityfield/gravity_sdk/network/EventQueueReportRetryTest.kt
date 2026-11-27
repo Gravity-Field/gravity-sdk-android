@@ -10,6 +10,7 @@ import ai.gravityfield.gravity_sdk.outbox.EventOutbox
 import ai.gravityfield.gravity_sdk.outbox.EventSubmission
 import ai.gravityfield.gravity_sdk.outbox.MemoryEventQueueStore
 import ai.gravityfield.gravity_sdk.outbox.QueuedEvent
+import ai.gravityfield.gravity_sdk.outbox.QueueReport
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.session.UserIdStorage
 import ai.gravityfield.gravity_sdk.utils.Logger
@@ -46,8 +47,7 @@ import org.robolectric.annotation.Config
 class EventQueueReportRetryTest {
     private companion object {
         const val TIME = 1_800_000_000_000L
-        const val PAUSE = "[EventQueue] Event queue paused: HTTP 401"
-        const val REFUSED = "[EventQueue] Event delivery refused by configuration: HTTP 401"
+        const val CONFIGURATION_REFUSAL = "[EventQueue] Event delivery refused by configuration: HTTP 401"
         const val TOO_LARGE = "[EventQueue] Event too large to persist"
         const val UNREADABLE = "[EventQueue] Event response unreadable"
     }
@@ -73,10 +73,41 @@ class EventQueueReportRetryTest {
         for (expected in listOf(1, 2, 2)) {
             queue.flush()
             settleReports()
-            assertEquals(expected, h.count(PAUSE))
+            assertEquals(expected, h.count(CONFIGURATION_REFUSAL))
         }
-        assertEquals(List(2) { PAUSE }, h.messages())
+        assertEquals(List(2) { CONFIGURATION_REFUSAL }, h.messages())
         assertEquals(1, queue.pendingCount())
+    }
+
+    @Test fun queuedAndUnqueuedConfigurationRefusalsShareOneDeliveredType() = runBlocking {
+        for (queuedFirst in listOf(true, false)) {
+            val h = harness()
+            val queued = h.queue(MemoryEventQueueStore(listOf(h.entry())))
+            val unqueued = h.queue(settings = OfflineQueueSettings(enabled = false))
+            h.eventStatus = 401
+            if (queuedFirst) queued.flush() else unqueued.submit("{}", TIME)
+            settleReports()
+            h.eventStatus = 403
+            if (queuedFirst) unqueued.submit("{}", TIME) else queued.flush()
+            settleReports()
+
+            assertEquals(listOf(CONFIGURATION_REFUSAL), h.messages())
+            val report = h.payloads().single()
+            assertEquals("error", report.getString("level"))
+            assertEquals(if (queuedFirst) "queue paused" else "sent without the queue",
+                report.getJSONObject("extra").getString("context"))
+        }
+    }
+
+    @Test fun redirectsWithoutStatusShareTheRedirectClassAndKeep4xxSeparate() = runBlocking {
+        val h = harness()
+        for (report in listOf(QueueReport.ConfigurationPause(0), QueueReport.ConfigurationRefused(302),
+            QueueReport.ConfigurationPause(307), QueueReport.ConfigurationRefused(401), QueueReport.ConfigurationPause(403))) {
+            h.repo.reportEventQueue(report)?.join()
+        }
+
+        assertEquals(listOf("[EventQueue] Event delivery refused by configuration: HTTP 3xx", CONFIGURATION_REFUSAL), h.messages())
+        assertTrue(h.payloads().all { it.getString("level") == "error" })
     }
 
     @Test fun successfulConfigurationPauseIsReportedOncePerLaunch() = runBlocking {
@@ -87,7 +118,7 @@ class EventQueueReportRetryTest {
             queue.flush()
             settleReports()
         }
-        assertEquals("Other 4xx statuses keep the delivered fingerprint", listOf(PAUSE), h.messages())
+        assertEquals("Other 4xx statuses keep the delivered fingerprint", listOf(CONFIGURATION_REFUSAL), h.messages())
     }
 
     @Test fun configurationRefusalRetriesAfter503WithoutTheQueue() = runBlocking {
@@ -97,9 +128,9 @@ class EventQueueReportRetryTest {
         for (expected in listOf(1, 2, 2)) {
             queue.submit("{}", TIME)
             settleReports()
-            assertEquals(expected, h.count(REFUSED))
+            assertEquals(expected, h.count(CONFIGURATION_REFUSAL))
         }
-        assertEquals(List(2) { REFUSED }, h.messages())
+        assertEquals(List(2) { CONFIGURATION_REFUSAL }, h.messages())
         assertNull(queue.pauseKind())
     }
 
@@ -166,7 +197,7 @@ class EventQueueReportRetryTest {
         h.tick = 60_000L
         reportEachType()
         assertEquals(13, h.messages().size)
-        assertEquals(setOf(PAUSE, TOO_LARGE, UNREADABLE), h.messages().drop(10).toSet())
+        assertEquals(setOf(CONFIGURATION_REFUSAL, TOO_LARGE, UNREADABLE), h.messages().drop(10).toSet())
         reportEachType()
         assertEquals("Successful retries stay deduplicated for the launch", 13, h.messages().size)
     }
@@ -233,6 +264,7 @@ class EventQueueReportRetryTest {
         }
 
         fun messages(): List<String> = reports.map { it.getString("message") }
+        fun payloads(): List<JSONObject> = reports.toList()
         fun count(message: String) = messages().count { it == message }
         fun close() { http.close() }
     }
