@@ -113,19 +113,36 @@ class VisibleImpressionStoreTest {
         }
     }
 
-    @Test fun namespaceCleanupNeverTouchesTheCurrentNamespaceFiles() {
+    @Test fun namespaceCleanupNeverTouchesTheCurrentLiveFile() {
         for (modified in listOf(42_000L, namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS, namespaceNow + 86_400_000L)) {
             val directory = temporary.newFolder()
-            val files = listOf(".json", ".json.tmp", ".json.corrupt").map { suffix ->
-                File(directory, "a".repeat(64) + suffix).apply { writeText("[]"); assertTrue(setLastModified(modified)) }
+            val file = File(directory, "a".repeat(64) + ".json").apply {
+                writeText("[]"); assertTrue(setLastModified(modified))
             }
 
-            assertTrue(VisibleImpressionStore(files.first(), now = { namespaceNow }).all().isEmpty())
+            assertTrue(VisibleImpressionStore(file, now = { namespaceNow }).all().isEmpty())
 
-            files.forEach { file ->
-                assertTrue(file.name, file.exists())
-                assertEquals(file.name, modified, file.lastModified())
+            assertTrue(file.exists())
+            assertEquals(modified, file.lastModified())
+        }
+    }
+
+    @Test fun ownCorruptAndTmpExpireAtTtl() {
+        val expired = namespaceNow - VisibleImpressionStore.DELIVERY_TTL_MILLIS - 1
+        for (stamp in listOf(expired, namespaceNow - 1)) {
+            val directory = temporary.newFolder()
+            val live = File(directory, "a".repeat(64) + ".json").apply {
+                writeText("[]"); assertTrue(setLastModified(expired))
             }
+            val artifacts = listOf(".tmp", ".corrupt").map { suffix ->
+                File(live.path + suffix).apply { writeText("[]"); assertTrue(setLastModified(stamp)) }
+            }
+
+            VisibleImpressionStore(live, now = { namespaceNow })
+
+            assertTrue("The live queue is kept at any age", live.exists())
+            assertEquals(expired, live.lastModified())
+            artifacts.forEach { assertEquals(it.name, stamp != expired, it.exists()) }
         }
     }
 

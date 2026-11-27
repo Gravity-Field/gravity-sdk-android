@@ -65,7 +65,7 @@ internal class VisibleImpressionStore private constructor(
         try {
             val currentTime = now()
             if (currentTime >= WallClock.MIN_PLAUSIBLE_WALL_CLOCK) {
-                val own = setOf(file.name, file.name + ".tmp", file.name + ".corrupt")
+                val own = setOf(file.name)
                 file.parentFile?.listFiles()?.filter {
                     it.name !in own && it.isFile && it.name.matches(NAMESPACE_FILE)
                 }?.forEach {
