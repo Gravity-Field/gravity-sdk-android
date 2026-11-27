@@ -232,7 +232,7 @@ class EventQueueStoreTest {
         assertTrue(f.readText().contains("\"id\":\"n\""))
     }
 
-    @Test fun deleteFailureAfterSuccessIsOneWarningAndMayResend() = runBlocking {
+    @Test fun deleteFailureAfterSuccessIsReportedAndMayResend() = runBlocking {
         // Row 21: the server has the event, the disk still lists it; a restart may send it again.
         val store = MemoryEventQueueStore(listOf(queued("a"))).apply { failWrite = true }
         val reports = mutableListOf<QueueReport>()
@@ -243,8 +243,8 @@ class EventQueueStoreTest {
         q.flush()
         assertEquals(0, q.pendingCount())
         assertEquals(1, sends)
-        assertEquals(listOf(QueueReport.StorageFailure(StorageOperation.DELETE, "IOException")),
-            reports.filterIsInstance<QueueReport.StorageFailure>())
+        assertEquals(setOf(QueueReport.StorageFailure(StorageOperation.DELETE, "IOException")),
+            reports.filterIsInstance<QueueReport.StorageFailure>().toSet())
         assertEquals(1, store.entries.size)
 
         store.failWrite = false
@@ -266,7 +266,7 @@ class EventQueueStoreTest {
         assertEquals(listOf(
             QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"),
             QueueReport.StorageFailure(StorageOperation.WRITE, "IOException"),
-        ), reports.filterIsInstance<QueueReport.StorageFailure>())
+        ), reports.filterIsInstance<QueueReport.StorageFailure>().distinct())
     }
 
     @Test fun creationTimeTakenBeforeTheClockWasSetIsRestampedOnceItIs() = runBlocking {
@@ -287,7 +287,7 @@ class EventQueueStoreTest {
         assertEquals("Expires seven days after the restamp", 0, q.pendingCount())
     }
 
-    @Test fun storageFailureIsReportedOncePerOperationAndExceptionClass() = runBlocking {
+    @Test fun storageFailuresKeepReachingTheReporterWithTheirOperationAndClass() = runBlocking {
         val error = arrayOf<Exception?>(null)
         val store = object : EventQueueStore {
             var entries = listOf(queued("a"))
@@ -308,7 +308,11 @@ class EventQueueStoreTest {
         q.pendingCount()
         assertEquals(listOf(
             QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"),
+            QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"),
+            QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"),
             QueueReport.StorageFailure(StorageOperation.DELETE, "SecurityException"),
+            QueueReport.StorageFailure(StorageOperation.DELETE, "SecurityException"),
+            QueueReport.StorageFailure(StorageOperation.DELETE, "IOException"),
         ), reports.filterIsInstance<QueueReport.StorageFailure>())
         error[0] = null
         q.pendingCount() // saved: a later failure is reported again

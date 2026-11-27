@@ -168,13 +168,14 @@ class EventOutboxLimitsTest {
             f.reports.filterIsInstance<QueueReport.LocalFailure>())
     }
 
-    @Test fun failedWriteReportsOncePerLaunch() = runBlocking {
+    @Test fun failedWritesKeepReachingTheReporter() = runBlocking {
         val f = Fixture(MemoryEventQueueStore().apply { failWrite = true }, now = t0)
         f.queue.submit("a", t0)
         f.queue.submit("b", t0)
         assertEquals("Each event is sent online once", listOf("a", "b"), f.sent)
         assertEquals(0, f.queue.pendingCount())
-        assertEquals(listOf(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException")), f.storageFailures())
+        assertTrue(f.storageFailures().size > 1)
+        assertEquals(setOf(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException")), f.storageFailures().toSet())
         assertNull("Nothing was queued, so nothing is paused", f.queue.pauseKind())
     }
 
@@ -184,7 +185,7 @@ class EventOutboxLimitsTest {
         assertEquals(1, f.sent.size)
         assertEquals(0, f.queue.pendingCount())
         assertTrue(!f.everWritten("a"))
-        assertEquals(listOf(QueueReport.StorageFailure(StorageOperation.WRITE, "IOException")), f.storageFailures())
+        assertEquals(List(2) { QueueReport.StorageFailure(StorageOperation.WRITE, "IOException") }, f.storageFailures())
         assertEquals("Exactly one report of the online 503", listOf(QueueReport.ServerIncident(503, null)), f.incidents())
         f.queue.flush()
         assertEquals("No replay of an event that never reached the disk", 1, f.sent.size)
@@ -229,15 +230,14 @@ class EventOutboxLimitsTest {
         assertEquals(1, reports.count { it === QueueReport.Tls })
     }
 
-    @Test fun writeFailedThenSucceededThenFailedReachesOnReportTwice() = runBlocking {
+    @Test fun writeFailedThenSucceededThenFailedKeepsReporting() = runBlocking {
         val f = Fixture(MemoryEventQueueStore().apply { failNextWrites = 1 }, now = t0)
         f.queue.submit("a", t0) // reserve write fails, the second write succeeds
         assertEquals(1, f.queue.pendingCount())
         f.store.failWrite = true
         f.queue.submit("b", t0)
-        // The queue reports each failure after a successful write; the error reporter's
-        // type-per-launch limit sends one (EventQueueDiagnosticsTest).
-        assertEquals(List(2) { QueueReport.StorageFailure(StorageOperation.WRITE, "IOException") }, f.storageFailures())
+        // No local suppression: each failure reaches the reporter, which owns delivery deduplication.
+        assertEquals(List(3) { QueueReport.StorageFailure(StorageOperation.WRITE, "IOException") }, f.storageFailures())
     }
 
     // A body near the limit whose user is anonymous, and the same body bound to a long uid.

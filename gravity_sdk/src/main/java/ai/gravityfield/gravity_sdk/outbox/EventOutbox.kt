@@ -152,8 +152,6 @@ internal class EventOutbox(
     // What the unsaved state does to the disk: a removal only (DELETE) or anything else (WRITE).
     // Reported as the failed step; null once the state is saved.
     private var unsavedOperation: StorageOperation? = null
-    // The storage failures (step and exception class) already reported since the last successful write.
-    private val reportedStorageFailures = mutableSetOf<Pair<StorageOperation, Class<*>>>()
     @Volatile private var generation = 0L
     val epoch: Long get() = generation
     private var storageFailures = 0
@@ -730,8 +728,8 @@ internal class EventOutbox(
     /**
      * Leaves desired mutations in memory on write failure and never sends until they are durable.
      * A failure is reported as [unsavedOperation]: DELETE only when the unsaved state just removes
-     * entries, WRITE as soon as it adds or changes one; the same step is reported once until a write
-     * succeeds.
+     * entries, WRITE as soon as it adds or changes one. The shared report limiter keeps delivered
+     * types for the launch and allows undelivered reports to retry on a later failure.
      *
      * The first call reads the store: damaged entries are reported once, as one [QueueReport.Unreadable]
      * with their count, and the rewrite drops them from disk, so the next launch does not report them
@@ -793,23 +791,19 @@ internal class EventOutbox(
     private fun saved() {
         dirty = false
         unsavedOperation = null
-        reportedStorageFailures.clear()
         storageFailures = 0
         storageRetryAt = 0
     }
 
     /**
-     * Reports a storage failure once per failed step and exception class until a write succeeds:
-     * an IOException, then a SecurityException of the same step reach [onReport] twice; so does a
-     * write that fails, then succeeds, then fails again. The error reporter's type-per-launch
-     * limit still sends one report per type to sdk-sentry (row 20).
+     * Reports each storage failure after updating its backoff. The shared report limiter admits
+     * retries until delivery, then keeps the operation and exception class taken for the launch.
      */
     private fun storageFailed(error: Exception) {
         storageFailures = (storageFailures + 1).coerceAtMost(30)
         storageRetryAt = retryClock() + backoff(storageFailures)
         // A read failure leaves nothing unsaved: reported as WRITE, the queue cannot be used.
         val operation = unsavedOperation ?: StorageOperation.WRITE
-        if (!reportedStorageFailures.add(operation to error.javaClass)) return
         // A disk failure, even an IOException: reported, never taken for a network failure.
         report(QueueReport.StorageFailure(operation, failureDescription(null, error)))
     }

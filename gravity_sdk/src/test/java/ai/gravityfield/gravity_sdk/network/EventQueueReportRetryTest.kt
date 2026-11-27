@@ -83,6 +83,24 @@ class EventQueueReportRetryTest {
         assertEquals(1, queue.pendingCount())
     }
 
+    @Test fun storageFailureReportsAgainAfterSentryFailure() = runBlocking {
+        val h = harness(retryFirst = true)
+        // Restamping a future entry requires a write; keep failing that same write on disk.
+        val store = MemoryEventQueueStore(listOf(h.entry().copy(createdAtMillis = TIME + 1))).apply { failWrite = true }
+        val queue = h.queue(store)
+        val message = "[EventQueue] Event queue storage unavailable: write IOException"
+
+        for ((index, expected) in listOf(1, 2, 2).withIndex()) {
+            h.tick = index * 60_000L
+            assertEquals(1, queue.pendingCount())
+            settleReports()
+            assertEquals("Failure ${index + 1}", expected, h.count(message))
+        }
+        assertEquals(List(2) { message }, h.messages())
+        assertTrue(h.payloads().all { it.getString("level") == "error" })
+        assertEquals(0, store.writes)
+    }
+
     @Test fun queuedAndUnqueuedConfigurationRefusalsShareOneDeliveredType() = runBlocking {
         for (queuedFirst in listOf(true, false)) {
             val h = harness()
