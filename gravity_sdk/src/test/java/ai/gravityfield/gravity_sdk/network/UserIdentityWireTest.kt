@@ -1,22 +1,42 @@
 package ai.gravityfield.gravity_sdk.network
 
-import ai.gravityfield.gravity_sdk.models.*
+import ai.gravityfield.gravity_sdk.models.ContentSettings
+import ai.gravityfield.gravity_sdk.models.ContextType
+import ai.gravityfield.gravity_sdk.models.Device
+import ai.gravityfield.gravity_sdk.models.Options
+import ai.gravityfield.gravity_sdk.models.PageContext
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.session.UserIdStorage
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.mock.*
-import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandler
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.http.*
+import io.ktor.client.plugins.defaultRequest
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
+import io.ktor.http.contentType
+import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
-import java.util.Date
-import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Date
+import java.util.concurrent.CopyOnWriteArrayList
 
 class UserIdentityWireTest {
     private class Store(var uid: String? = null) : UserIdStorage {
@@ -133,6 +153,30 @@ class UserIdentityWireTest {
             assertEquals("stored-anonymous", sent.single().getString("uid"))
             assertNull(result)
             assertEquals("late", sessions.getUserId())
+        } finally { client.close() }
+    }
+
+    @Test(timeout = 15000) fun eventIsSentToDestinationItWasRaisedFor() = runBlocking<Unit> {
+        val sessions = SessionManager(Store("stored-anonymous"))
+        val sent = CopyOnWriteArrayList<Triple<String, String?, String>>()
+        val client = client { req ->
+            val body = JSONObject((req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString())
+            sent.add(Triple(req.url.toString(), req.headers[HttpHeaders.Authorization], body.getString("sec")))
+            respond("""{"user":{"uid":"stored-anonymous"},"campaigns":[]}""", HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        try {
+            val repo = repository(sessions, client)
+            val previous = EventDestination("old-section", "old-key", "https://old.local")
+            repo.event(emptyList(), Date(0), page, Options(), sessions.snapshot(), destination = previous)
+            repo.event(emptyList(), Date(0), page, Options(), sessions.snapshot())
+            assertEquals(
+                listOf(
+                    Triple("https://old.local/event", "Bearer old-key", "old-section"),
+                    Triple("https://test.local/event", null, "test-section"),
+                ),
+                sent,
+            )
         } finally { client.close() }
     }
 

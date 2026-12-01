@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 private const val TITLE = "Диалоги"
 internal const val DIALOG_UNTITLED = "Без названия"
 private const val EMPTY = "Здесь появятся ваши диалоги"
-private const val LOAD_ERROR = "Не удалось загрузить диалоги, попробуйте ещё раз"
+private const val LOAD_ERROR = "Не удалось загрузить историю диалогов, попробуйте ещё раз"
 private const val LOAD_MORE = "Показать ещё"
 
 /**

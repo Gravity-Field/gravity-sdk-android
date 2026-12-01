@@ -38,6 +38,7 @@ import ai.gravityfield.gravity_sdk.network.AssistantApiResult
 import ai.gravityfield.gravity_sdk.network.AssistantReaction
 import ai.gravityfield.gravity_sdk.network.AssistantRepository
 import ai.gravityfield.gravity_sdk.network.ContentResponse
+import ai.gravityfield.gravity_sdk.network.EventDestination
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.network.ShoppingApi
 import ai.gravityfield.gravity_sdk.network.ShoppingFeedbackRequest
@@ -86,6 +87,12 @@ internal data class AssistantDialogContext(
 
     /** Access mode the dialog questions are authorized with. */
     val access: AssistantAccess,
+
+    /** SDK options at preparation, sent with dialog events. */
+    val options: Options,
+
+    /** SDK instance that prepared the dialog; its events are sent there even after reinitialization. */
+    val destination: EventDestination,
 )
 
 /** Result of the last successful preparation: the start screen and the context for the next dialog. */
@@ -127,9 +134,8 @@ internal class AssistantController(
 
         private const val REQUEST_ERROR = "Не удалось получить ответ, попробуйте ещё раз"
         private const val ACCESS_ERROR = "Нет доступа к ассистенту"
-        private const val RETRY_LATER_ERROR = "Сервис перегружен, попробуйте позже"
         private const val SESSION_EXPIRED = "Сессия истекла, начат новый диалог"
-        private const val HISTORY_ERROR = "Не удалось загрузить переписку, попробуйте ещё раз"
+        private const val HISTORY_ERROR = "Не удалось загрузить диалог, попробуйте ещё раз"
         private const val PREPARE_ERROR = "Не удалось загрузить ассистента, попробуйте позже"
         private const val SUPPORT_BUTTON_LABEL = "Обратиться в поддержку"
 
@@ -249,7 +255,10 @@ internal class AssistantController(
     /** Suggestions already reported as viewed, by suggestionId; kept for the SDK instance. */
     private val viewedSuggestions = mutableSetOf<String>()
 
-    /** Item id of the product or button whose transition is in progress; repeated taps on it are ignored. */
+    /**
+     * Item id of the product or button whose transition is in progress; until the chat is opened
+     * again, taps on any item are ignored.
+     */
     private var pendingTap: String? = null
 
     /** Whether the chat is on screen; display events are deferred until it is. */
@@ -374,6 +383,8 @@ internal class AssistantController(
     private fun eventScope(thread: String): AssistantEventScope? {
         val context = dialogContext ?: openContext ?: config?.context ?: return null
         return AssistantEventScope(
+            destination = context.destination,
+            options = context.options,
             pageContext = context.pageContext,
             identity = context.identity,
             campaignId = context.campaignId,
@@ -644,13 +655,11 @@ internal class AssistantController(
 
     /** Ends sending with an error. Must be called on every failure, otherwise input stays blocked. */
     private fun failRequest(requestId: String, startedAt: Long, failure: AssistantApiFailure? = null) {
+        val unauthorized = failure?.code == AssistantErrorCode.Unauthorized
         dialogState = dialogState.copy(
             isSending = false,
-            errorText = when (failure?.code) {
-                AssistantErrorCode.Unauthorized -> ACCESS_ERROR
-                AssistantErrorCode.RateLimited, AssistantErrorCode.Server -> RETRY_LATER_ERROR
-                else -> REQUEST_ERROR
-            },
+            errorText = if (unauthorized) ACCESS_ERROR else REQUEST_ERROR,
+            isErrorRetryable = !unauthorized,
         )
 
         val extra = buildMap<String, String> {
@@ -949,6 +958,7 @@ internal class AssistantController(
                 dialogState = dialogState.copy(
                     isLoadingHistory = false,
                     errorText = HISTORY_ERROR,
+                    isErrorRetryable = true,
                 )
             }
         }
@@ -1153,8 +1163,8 @@ internal class AssistantController(
             return AssistantActionPlan(AssistantInteractionResult.Accepted)
         }
 
-        if (pendingTap == ref.itemId) {
-            Logger.d(TAG, "Transition to product ${ref.itemId} is already started")
+        pendingTap?.let { pending ->
+            Logger.d(TAG, "Transition to $pending is already started")
             return AssistantActionPlan(AssistantInteractionResult.Duplicate)
         }
 
@@ -1189,8 +1199,8 @@ internal class AssistantController(
         }
         val action = button.action
 
-        if (pendingTap == itemId) {
-            Logger.d(TAG, "Button $itemId is already tapped")
+        pendingTap?.let { pending ->
+            Logger.d(TAG, "Transition to $pending is already started")
             return AssistantActionPlan(AssistantInteractionResult.Duplicate)
         }
 
@@ -1258,6 +1268,7 @@ internal class AssistantController(
         options: Options,
         contentSettings: ContentSettings,
         identity: SessionManager.Request,
+        destination: EventDestination,
     ): AssistantPrepareResult {
         val access = settings?.access
             ?: return invalidConfiguration("Assistant access mode is not set")
@@ -1426,6 +1437,8 @@ internal class AssistantController(
                     campaignId = campaignId,
                     identity = identity,
                     access = access,
+                    options = options,
+                    destination = destination,
                 ),
                 resumeBinding = resumeBinding,
             )

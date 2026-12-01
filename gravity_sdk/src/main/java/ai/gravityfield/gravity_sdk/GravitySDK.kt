@@ -53,6 +53,7 @@ import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.network.CampaignIdsResponse
 import ai.gravityfield.gravity_sdk.network.ContentResponse
 import ai.gravityfield.gravity_sdk.network.EngagementTransport
+import ai.gravityfield.gravity_sdk.network.EventDestination
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.prefs.Prefs
 import ai.gravityfield.gravity_sdk.session.SessionManager
@@ -283,7 +284,6 @@ class GravitySDK private constructor(
 
     private var options = Options()
 
-    internal val currentOptions: Options get() = options
     private var contentSettings = ContentSettings()
     private val queueFileName = MessageDigest.getInstance("SHA-256")
         .digest((apiKey + "\u0000" + section).toByteArray()).joinToString("") { "%02x".format(it) }
@@ -788,6 +788,7 @@ class GravitySDK private constructor(
             options = options,
             contentSettings = contentSettings,
             identity = userIdentitySnapshot(),
+            destination = EventDestination(section, apiKey, proxyUrl),
         )
     }
 

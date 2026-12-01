@@ -60,8 +60,10 @@ internal data class AssistantDialogState(
     val isSending: Boolean = false,
     /** A resumed dialog is being loaded; input is blocked until it is shown. */
     val isLoadingHistory: Boolean = false,
-    /** Error of the last request or history load; shown with a retry. */
+    /** Error of the last request or history load. */
     val errorText: String? = null,
+    /** Whether [errorText] is shown with a retry. */
+    val isErrorRetryable: Boolean = true,
     /** Identity of the dialog; a cleared dialog gets a new one, so its screen state starts anew. */
     val key: String = UUID.randomUUID().toString(),
 )

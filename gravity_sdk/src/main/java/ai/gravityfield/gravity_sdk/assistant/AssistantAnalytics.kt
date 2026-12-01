@@ -1,9 +1,10 @@
 package ai.gravityfield.gravity_sdk.assistant
 
-import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.CustomEvent
+import ai.gravityfield.gravity_sdk.models.Options
 import ai.gravityfield.gravity_sdk.models.PageContext
 import ai.gravityfield.gravity_sdk.network.AssistantApiFailure
+import ai.gravityfield.gravity_sdk.network.EventDestination
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.utils.Logger
@@ -123,6 +124,8 @@ internal val AssistantApiFailure.analyticsMessage: String
  * Captured when the event happens, so events of a previous dialog are never sent on behalf of a new account.
  */
 internal data class AssistantEventScope(
+    val destination: EventDestination,
+    val options: Options,
     val pageContext: PageContext,
     val identity: SessionManager.Request,
     val campaignId: String?,
@@ -150,7 +153,6 @@ internal class AssistantAnalytics private constructor() {
         extra: Map<String, String> = emptyMap(),
     ) {
         val raisedAt = Date()
-        val options = GravitySDK.instance.currentOptions
 
         val props = buildMap<String, String> {
             eventScope.threadId?.let { put("threadId", it) }
@@ -171,8 +173,9 @@ internal class AssistantAnalytics private constructor() {
                 ),
                 raisedAt = raisedAt,
                 pageContext = eventScope.pageContext,
-                options = options,
+                options = eventScope.options,
                 identity = eventScope.identity,
+                destination = eventScope.destination,
             )
 
             val outcome = if (response != null) "sent" else "failed"

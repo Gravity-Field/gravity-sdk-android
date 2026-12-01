@@ -631,7 +631,7 @@ private fun AssistantDialog(
         val error = state.errorText
         if (error != null && !state.isSending) {
             item(key = "error") {
-                ErrorRow(text = error, onRetry = onRetry)
+                ErrorRow(text = error, onRetry = onRetry.takeIf { state.isErrorRetryable })
             }
         }
 
@@ -858,9 +858,9 @@ private fun AnswerButton(label: String, onClick: () -> Unit) {
     }
 }
 
-/** Request error bubble with a retry button in place of the avatar. */
+/** Request error bubble with a retry button in place of the avatar; without [onRetry] the slot stays empty. */
 @Composable
-internal fun ErrorRow(text: String, onRetry: () -> Unit) {
+internal fun ErrorRow(text: String, onRetry: (() -> Unit)?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -868,30 +868,34 @@ internal fun ErrorRow(text: String, onRetry: () -> Unit) {
             .padding(horizontal = ContentPadding),
         verticalAlignment = Alignment.Top,
     ) {
-        // Not an IconButton: its enforced minimum size breaks the alignment with the bubble.
-        Surface(
-            modifier = Modifier
-                .fillMaxHeight()
-                .aspectRatio(1f),
-            shape = CircleShape,
-            color = Color.Transparent,
-            onClick = onRetry,
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+        if (onRetry != null) {
+            // Not an IconButton: its enforced minimum size breaks the alignment with the bubble.
+            Surface(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(1f),
+                shape = CircleShape,
+                color = Color.Transparent,
+                onClick = onRetry,
             ) {
-                Icon(
-                    modifier = Modifier.fillMaxSize(0.6f),
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = "Retry",
-                    tint = RetryIconColor,
-                )
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        modifier = Modifier.fillMaxSize(0.6f),
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Retry",
+                        tint = RetryIconColor,
+                    )
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+        } else {
+            Spacer(modifier = Modifier.width(MessageIndent))
+        }
 
         Surface(
             shape = RoundedCornerShape(16.dp),

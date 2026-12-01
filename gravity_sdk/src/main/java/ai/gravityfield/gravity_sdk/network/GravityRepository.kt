@@ -49,6 +49,13 @@ private const val CHOOSE = "/choose"
 private const val VISIT = "/visit"
 private const val EVENT = "/event"
 
+/** Section, API key and proxy of the SDK instance an event belongs to. */
+internal data class EventDestination(
+    val section: String,
+    val apiKey: String,
+    val proxyUrl: String?,
+)
+
 internal class GravityRepository(
     private val sessions: SessionManager = sessionManager,
     suppliedClient: HttpClient? = null,
@@ -155,11 +162,12 @@ internal class GravityRepository(
         pageContext: PageContext,
         options: Options,
         identity: SessionManager.Request,
+        destination: EventDestination? = null,
     ): CampaignIdsResponse? {
         return try {
             sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
                 val jsonBody = buildJsonObject {
-                    put("sec", json.encodeToJsonElement(section()))
+                    put("sec", json.encodeToJsonElement(destination?.section ?: section()))
                     put("device", json.encodeToJsonElement(device()))
                     put("data", encodeEvents(json, events, raisedAt))
                     put("user", json.encodeToJsonElement(requestUser))
@@ -167,8 +175,10 @@ internal class GravityRepository(
                     put("options", json.encodeToJsonElement(options))
                 }
 
-                val data = client.post("$baseUrl$EVENT") {
+                val url = destination?.let { it.proxyUrl ?: BASE_URL } ?: baseUrl
+                val data = client.post("$url$EVENT") {
                     expectSuccess = true
+                    destination?.let { header("Authorization", "Bearer ${it.apiKey}") }
                     setBody(jsonBody)
                 }.body<String>()
 
