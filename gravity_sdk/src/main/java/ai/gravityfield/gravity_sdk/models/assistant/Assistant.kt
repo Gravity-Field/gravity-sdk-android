@@ -3,20 +3,7 @@ package ai.gravityfield.gravity_sdk.models.assistant
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.Dp
 
-sealed interface AssistantPrepareResult {
-    data object Ready : AssistantPrepareResult
-    data class Unavailable(val reason: AssistantUnavailableReason) : AssistantPrepareResult
-    data class Failure(val error: AssistantError) : AssistantPrepareResult
-    data object Cancelled : AssistantPrepareResult
-    data object Superseded : AssistantPrepareResult
-}
-
-enum class AssistantUnavailableReason {
-    NoMatchingConfiguration,
-    Disabled,
-}
-
-enum class AssistantErrorCode {
+internal enum class AssistantErrorCode {
     InvalidConfiguration,
     Unauthorized,
     Network,
@@ -26,18 +13,9 @@ enum class AssistantErrorCode {
     InvalidResponse,
 }
 
-data class AssistantError(
-    val code: AssistantErrorCode,
-    val message: String? = null,
-    val httpStatus: Int? = null,
-    /** Error code returned by the Shopping API, if any. */
-    val serverCode: String? = null,
-)
-
 enum class AssistantOpenResult {
     Opened,
     AlreadyOpen,
-    NotReady,
     InvalidPresenter,
 }
 

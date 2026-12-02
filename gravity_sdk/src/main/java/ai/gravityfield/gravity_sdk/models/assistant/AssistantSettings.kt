@@ -1,7 +1,13 @@
 package ai.gravityfield.gravity_sdk.models.assistant
 
-/** Assistant configuration. [access] is required; everything else is off by default. */
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/** Assistant configuration. [selector] and [access] are required; everything else is off by default. */
 data class AssistantSettings(
+    /** Selector of the assistant campaign; the SDK prepares the assistant with it on every tracked view. */
+    val selector: String,
     val access: AssistantAccess,
     val resume: AssistantResume = AssistantResume(),
     /** Shows the list of earlier dialogs in the chat header; available only with guest access. */
@@ -9,6 +15,18 @@ data class AssistantSettings(
     /** Shows the copy action on answers with text. */
     val copyEnabled: Boolean = false,
     val trafficType: AssistantTrafficType = AssistantTrafficType.Real,
+    /** Image of the assistant; the built-in avatar if null. */
+    val icon: AssistantIcon? = null,
+)
+
+/**
+ * Image of the assistant, a vector or bitmap drawable. On the start screen it fills [width] × [height],
+ * keeping its proportions and cropping what does not fit; next to answers it is cropped to a circle.
+ */
+data class AssistantIcon(
+    @DrawableRes val resId: Int,
+    val width: Dp = 88.dp,
+    val height: Dp = 88.dp,
 )
 
 /**

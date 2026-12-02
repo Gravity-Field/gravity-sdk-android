@@ -3,6 +3,7 @@ package ai.gravityfield.gravity_sdk
 import ai.gravityfield.gravity_sdk.GravitySDK.Companion.initialize
 import ai.gravityfield.gravity_sdk.assistant.AssistantActionPlan
 import ai.gravityfield.gravity_sdk.assistant.AssistantController
+import ai.gravityfield.gravity_sdk.assistant.AssistantPrepareEnvironment
 import ai.gravityfield.gravity_sdk.assistant.access.AssistantSecureStorage
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.Action
@@ -40,7 +41,6 @@ import ai.gravityfield.gravity_sdk.models.User
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantActionHandler
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantInteractionResult
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantOpenResult
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantPrepareResult
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductAction
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductBlockBuilder
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductRef
@@ -415,7 +415,14 @@ class GravitySDK private constructor(
 
     /** Restores the host window state changed while the assistant is open. */
     private var assistantWindowRestore: (() -> Unit)? = null
-    private val assistantController = AssistantController(section)
+    private val assistantController = AssistantController(section) {
+        AssistantPrepareEnvironment(
+            options = options,
+            contentSettings = contentSettings,
+            identity = userIdentitySnapshot(),
+            destination = EventDestination(section, apiKey, proxyUrl),
+        )
+    }
 
     private val repository by lazy { GravityRepository.instance }
     private val contentEventService by lazy { ContentEventService.instance }
@@ -458,7 +465,7 @@ class GravitySDK private constructor(
 
     /** Closes the chat before the reset: close analytics needs the dialog context that reset() erases. */
     private fun resetAssistantForNewUser() {
-        // Must be Main.immediate: a queued dispatch would cancel a prepareAssistant started right after the user change.
+        // Must be Main.immediate: a queued dispatch would cancel a preparation started right after the user change.
         mainScope.launch(Dispatchers.Main.immediate) {
             closeAssistant()
             assistantController.reset()
@@ -567,11 +574,13 @@ class GravitySDK private constructor(
         presentationLockListener?.invoke(false)
     }
 
+    /** Tracks a visit and shows its campaigns; also prepares the assistant for [pageContext]. */
     fun trackView(
         pageContext: PageContext,
         activityContext: Context,
     ) {
         requireInitialized()
+        prepareAssistant(pageContext)
         val (request, currentUser, revision) = automaticRequest(pageContext, true)
         ioScope.launch {
             try {
@@ -617,12 +626,15 @@ class GravitySDK private constructor(
      * Returns null if no candidate yields content, fetching is disabled, tracking fails or results are stale.
      * Cancellation propagates. See [isFetchContentOnTrack] and [staleContentTimeoutMillis].
      * Only the accepted response emits [ContentLoadEvent] callbacks and sends configured onLoad URLs,
-     * just like [getContentByCampaignIdWithDetails].
+     * just like [getContentByCampaignIdWithDetails]. Also prepares the assistant for [pageContext].
      */
-    suspend fun trackViewNoShow(pageContext: PageContext): GravityDataResponse<ContentResponse>? =
-        fetchAfterTracking(pageContext) { snapshot ->
+    suspend fun trackViewNoShow(pageContext: PageContext): GravityDataResponse<ContentResponse>? {
+        requireInitialized()
+        prepareAssistant(pageContext)
+        return fetchAfterTracking(pageContext) { snapshot ->
             repository.visit(pageContext, snapshot.options, snapshot.identity)
         }
+    }
 
     /** Same as [trackViewNoShow], tracking [events] instead of a visit. */
     suspend fun triggerEventNoShow(
@@ -758,42 +770,28 @@ class GravitySDK private constructor(
     }
 
     /**
-     * Sets the assistant settings; required before [prepareAssistant].
-     * Changing the access mode closes the chat and resets the assistant, as a user change does.
+     * Sets the assistant settings; the assistant is prepared on tracked views only after it.
+     * Changing the selector or the access mode closes the chat and resets the assistant, as a user change does.
      * Must be called on the main thread.
      */
     fun setAssistantSettings(settings: AssistantSettings) {
         val previous = assistantController.settings
         assistantController.settings = settings
-        if (previous != null && previous.access != settings.access) resetAssistantForNewUser()
+        if (previous != null && (previous.selector != settings.selector || previous.access != settings.access)) {
+            resetAssistantForNewUser()
+        }
+    }
+
+    /** Prepares the assistant for a tracked page on the main thread; skipped until the settings are set. */
+    private fun prepareAssistant(pageContext: PageContext) {
+        mainScope.launch(Dispatchers.Main.immediate) {
+            assistantController.prepare(pageContext)
+        }
     }
 
     /**
-     * Loads the assistant start screen for the given page context.
-     * Show the assistant entry point only after [AssistantPrepareResult.Ready].
-     * Settings, the product block builder and the action handler must be set beforehand.
-     * [timeoutMillis] covers the campaign request, the user id and the access token.
-     * Cancelling the calling coroutine throws [CancellationException];
-     * [AssistantPrepareResult.Cancelled] means the assistant was reset, for example by an identity change.
-     */
-    suspend fun prepareAssistant(
-        assistantSelector: String,
-        pageContext: PageContext,
-        timeoutMillis: Long = 10_000,
-    ): AssistantPrepareResult {
-        return assistantController.prepare(
-            assistantSelector = assistantSelector,
-            pageContext = pageContext,
-            timeoutMillis = timeoutMillis,
-            options = options,
-            contentSettings = contentSettings,
-            identity = userIdentitySnapshot(),
-            destination = EventDestination(section, apiKey, proxyUrl),
-        )
-    }
-
-    /**
-     * Opens the prepared assistant chat over the given activity, which must be at least started.
+     * Opens the assistant chat over the given activity, which must be at least started.
+     * Until the first preparation for a tracked view succeeds, the chat shows its progress or error.
      * Must be called on the main thread; otherwise returns [AssistantOpenResult.InvalidPresenter].
      */
     fun openAssistant(activityContext: Context): AssistantOpenResult {
@@ -805,11 +803,6 @@ class GravitySDK private constructor(
         if (lockPresentationByAssistant) {
             Logger.i(TAG, "Assistant is already presented")
             return AssistantOpenResult.AlreadyOpen
-        }
-
-        if (assistantController.config == null && assistantController.dialogState.items.isEmpty()) {
-            Logger.i(TAG, "Assistant is not prepared")
-            return AssistantOpenResult.NotReady
         }
 
         val activity = findOwner<Activity>(activityContext)
@@ -871,6 +864,7 @@ class GravitySDK private constructor(
                 startScreen = assistantController.config?.startScreen,
                 isPreparing = assistantController.isPreparing,
                 startScreenError = assistantController.startScreenError,
+                icon = assistantController.settings?.icon,
                 state = assistantController.dialogState,
                 productBlockBuilder = assistantController.productBlockBuilder,
                 copyEnabled = assistantController.copyEnabled,
@@ -883,6 +877,7 @@ class GravitySDK private constructor(
                 },
                 onFeedback = assistantController::rate,
                 onRetry = assistantController::retry,
+                onRetryPrepare = assistantController::retryPrepare,
                 onNewChat = assistantController::startNewChat,
                 showDialogsButton = assistantController.canOpenDialogs,
                 dialogsList = assistantController.dialogsList,

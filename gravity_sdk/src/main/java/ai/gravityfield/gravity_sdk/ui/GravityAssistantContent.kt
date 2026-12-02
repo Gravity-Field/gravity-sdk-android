@@ -7,6 +7,7 @@ import ai.gravityfield.gravity_sdk.assistant.AssistantMessageSource
 import ai.gravityfield.gravity_sdk.assistant.AssistantStartScreen
 import ai.gravityfield.gravity_sdk.assistant.AssistantSuggestion
 import ai.gravityfield.gravity_sdk.assistant.FeedbackStatus
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantIcon
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductBlockBuilder
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductLayout
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingDialog
@@ -14,6 +15,7 @@ import ai.gravityfield.gravity_sdk.network.AssistantReaction
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +62,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,16 +71,20 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -127,6 +134,9 @@ private const val InputMaxLines = 4
 
 private const val INPUT_STATE_KEY = "input"
 
+/** Image of the assistant set by the app; the built-in avatar if null. */
+private val LocalAssistantIcon = staticCompositionLocalOf<AssistantIcon?> { null }
+
 /**
  * Keyboard padding matching the window mode GravitySDK sets during the chat:
  * applied on API 30+, where the window is not resized; on older APIs the system
@@ -139,14 +149,15 @@ private fun Modifier.assistantImePadding(): Modifier =
  * Assistant screen: the start screen before the first message and the chat after it.
  * Product blocks are rendered by the app via [AssistantProductBlockBuilder].
  *
- * [startScreen] is `null` while preparing or after preparation failed;
- * an already started chat is shown regardless.
+ * [startScreen] comes from the last successful preparation and is `null` until one succeeds;
+ * while [isPreparing] it is replaced by a loader. An already started chat is shown regardless.
  */
 @Composable
 internal fun GravityAssistantContent(
     startScreen: AssistantStartScreen?,
     isPreparing: Boolean,
     startScreenError: String?,
+    icon: AssistantIcon?,
     state: AssistantDialogState,
     productBlockBuilder: AssistantProductBlockBuilder?,
     copyEnabled: Boolean,
@@ -157,6 +168,7 @@ internal fun GravityAssistantContent(
     onButtonClick: (String) -> Unit,
     onFeedback: (String, AssistantReaction) -> Unit,
     onRetry: () -> Unit,
+    onRetryPrepare: () -> Unit,
     onNewChat: () -> Unit,
     showDialogsButton: Boolean,
     dialogsList: AssistantDialogsList,
@@ -170,47 +182,50 @@ internal fun GravityAssistantContent(
     // Keeps the chat scroll position and draft while the dialogs list is shown.
     val chatState = rememberSaveableStateHolder()
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = Color.White,
-    ) { innerPadding ->
-        if (dialogsList.isOpen) {
-            AssistantDialogsScreen(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                dialogsList = dialogsList,
-                onSelect = onSelectDialog,
-                onBack = onCloseDialogs,
-                onClose = onClose,
-            )
-        } else {
-            AssistantChat(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .assistantImePadding(),
-                chatState = chatState,
-                startScreen = startScreen,
-                isPreparing = isPreparing,
-                startScreenError = startScreenError,
-                state = state,
-                productBlockBuilder = productBlockBuilder,
-                copyEnabled = copyEnabled,
-                onSuggestClick = onSuggestClick,
-                onSuggestShown = onSuggestShown,
-                onAnswerItemShown = onAnswerItemShown,
-                onSendMessage = onSendMessage,
-                onButtonClick = onButtonClick,
-                onFeedback = onFeedback,
-                onRetry = onRetry,
-                onNewChat = onNewChat,
-                showDialogsButton = showDialogsButton,
-                listDialog = listDialog,
-                onOpenDialogs = onOpenDialogs,
-                onBackToDialogs = onBackToDialogs,
-                onClose = onClose,
-            )
+    CompositionLocalProvider(LocalAssistantIcon provides icon) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.White,
+        ) { innerPadding ->
+            if (dialogsList.isOpen) {
+                AssistantDialogsScreen(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    dialogsList = dialogsList,
+                    onSelect = onSelectDialog,
+                    onBack = onCloseDialogs,
+                    onClose = onClose,
+                )
+            } else {
+                AssistantChat(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .assistantImePadding(),
+                    chatState = chatState,
+                    startScreen = startScreen,
+                    isPreparing = isPreparing,
+                    startScreenError = startScreenError,
+                    state = state,
+                    productBlockBuilder = productBlockBuilder,
+                    copyEnabled = copyEnabled,
+                    onSuggestClick = onSuggestClick,
+                    onSuggestShown = onSuggestShown,
+                    onAnswerItemShown = onAnswerItemShown,
+                    onSendMessage = onSendMessage,
+                    onButtonClick = onButtonClick,
+                    onFeedback = onFeedback,
+                    onRetry = onRetry,
+                    onRetryPrepare = onRetryPrepare,
+                    onNewChat = onNewChat,
+                    showDialogsButton = showDialogsButton,
+                    listDialog = listDialog,
+                    onOpenDialogs = onOpenDialogs,
+                    onBackToDialogs = onBackToDialogs,
+                    onClose = onClose,
+                )
+            }
         }
     }
 }
@@ -236,6 +251,7 @@ private fun AssistantChat(
     onButtonClick: (String) -> Unit,
     onFeedback: (String, AssistantReaction) -> Unit,
     onRetry: () -> Unit,
+    onRetryPrepare: () -> Unit,
     onNewChat: () -> Unit,
     showDialogsButton: Boolean,
     listDialog: ShoppingDialog?,
@@ -280,6 +296,7 @@ private fun AssistantChat(
                     startScreen = startScreen,
                     isPreparing = isPreparing || state.isLoadingHistory,
                     errorText = startScreenError,
+                    onRetry = onRetryPrepare,
                     onSuggestClick = onSuggestClick,
                     onSuggestShown = onSuggestShown,
                 )
@@ -306,7 +323,7 @@ private fun AssistantChat(
                 enabled = !state.isSending &&
                     !state.isLoadingHistory &&
                     state.errorText == null &&
-                    (state.items.isNotEmpty() || startScreen != null),
+                    (state.items.isNotEmpty() || (startScreen != null && !isPreparing)),
                 onSend = onSendMessage,
             )
         }
@@ -411,6 +428,7 @@ private fun AssistantWelcome(
     startScreen: AssistantStartScreen?,
     isPreparing: Boolean,
     errorText: String?,
+    onRetry: () -> Unit,
     onSuggestClick: (AssistantSuggestion) -> Unit,
     onSuggestShown: (AssistantSuggestion) -> Unit,
 ) {
@@ -427,23 +445,14 @@ private fun AssistantWelcome(
     if (startScreen == null) {
         if (errorText != null) {
             Box(
-                modifier = modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 24.dp),
+                modifier = modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = ErrorBubbleColor,
-                ) {
-                    Text(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        text = errorText,
-                        color = ErrorColor,
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                ErrorRow(
+                    text = errorText,
+                    onRetry = onRetry,
+                    horizontalArrangement = Arrangement.Center,
+                )
             }
             return
         }
@@ -460,7 +469,7 @@ private fun AssistantWelcome(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        AssistantAvatar(size = WelcomeAvatarSize)
+        WelcomeImage()
 
         if (startScreen.title.isNotBlank()) {
             Text(
@@ -860,12 +869,17 @@ private fun AnswerButton(label: String, onClick: () -> Unit) {
 
 /** Request error bubble with a retry button in place of the avatar; without [onRetry] the slot stays empty. */
 @Composable
-internal fun ErrorRow(text: String, onRetry: (() -> Unit)?) {
+internal fun ErrorRow(
+    text: String,
+    onRetry: (() -> Unit)?,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
             .padding(horizontal = ContentPadding),
+        horizontalArrangement = horizontalArrangement,
         verticalAlignment = Alignment.Top,
     ) {
         if (onRetry != null) {
@@ -977,8 +991,39 @@ private fun AssistantInput(
     }
 }
 
+/** The app image in its own size, or the built-in avatar. */
+@Composable
+private fun WelcomeImage() {
+    val icon = LocalAssistantIcon.current
+    if (icon == null) {
+        AssistantAvatar(size = WelcomeAvatarSize)
+        return
+    }
+
+    Image(
+        modifier = Modifier.size(width = icon.width, height = icon.height),
+        painter = painterResource(icon.resId),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+    )
+}
+
+/** The app image cropped to a circle, or the built-in avatar. */
 @Composable
 private fun AssistantAvatar(size: Dp) {
+    val icon = LocalAssistantIcon.current
+    if (icon != null) {
+        Image(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape),
+            painter = painterResource(icon.resId),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+        )
+        return
+    }
+
     Surface(
         modifier = Modifier.size(size),
         shape = CircleShape,

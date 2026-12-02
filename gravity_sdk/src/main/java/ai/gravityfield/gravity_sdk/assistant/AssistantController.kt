@@ -13,10 +13,8 @@ import ai.gravityfield.gravity_sdk.models.PageContext
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantAccess
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantAction
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantActionHandler
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantError
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantErrorCode
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantInteractionResult
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantPrepareResult
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProduct
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductAction
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductBlock
@@ -25,7 +23,6 @@ import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductRef
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantResume
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantSettings
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantTrafficType
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantUnavailableReason
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingContent
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingDialog
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingEngagementEvent
@@ -56,14 +53,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 
-/** Assistant greeting taken from the campaign matched by assistantSelector. */
+/** Assistant greeting taken from the campaign matched by the settings selector. */
 internal data class AssistantStartScreen(
     val title: String,
     val subtitle: String,
@@ -71,8 +66,8 @@ internal data class AssistantStartScreen(
 )
 
 /**
- * User identity and page context sent with dialog questions.
- * Captured on the first question and kept until the dialog ends.
+ * User identity and page context sent with dialog questions. Captured on the first question
+ * and replaced by the result of each successful preparation for the same user.
  */
 internal data class AssistantDialogContext(
     /** Canonical Gravity uid, not the id passed to setUser. */
@@ -103,6 +98,14 @@ internal data class AssistantConfig(
     val resumeBinding: ResumeBinding? = null,
 )
 
+/** SDK state a preparation is made with, read when it starts. */
+internal class AssistantPrepareEnvironment(
+    val options: Options,
+    val contentSettings: ContentSettings,
+    val identity: SessionManager.Request,
+    val destination: EventDestination,
+)
+
 /**
  * Outcome of validating a product or button action: the result for the app, the action
  * for the handler, and whether the chat must be closed first.
@@ -114,17 +117,22 @@ internal class AssistantActionPlan(
 )
 
 /**
- * Holds assistant preparation and dialog state. Preparation only affects the
- * start screen; an ongoing dialog is independent of it.
+ * Holds assistant preparation and dialog state. The last successful preparation provides the
+ * start screen and the context of the ongoing dialog; a failed one keeps it.
  */
 internal class AssistantController(
     /** Gravity section, used as the Shopping API tenant. */
     private val section: String,
+    /** Current SDK state for a new preparation. */
+    private val environment: () -> AssistantPrepareEnvironment,
 ) {
 
     companion object {
         private const val TAG = "Assistant"
         private const val DEFAULT_TITLE = "Помощник"
+
+        /** Covers the campaign request, the user id and the access token. */
+        private const val PREPARE_TIMEOUT_MILLIS = 10_000L
 
         private const val EVENT_CLICK = "click"
         private const val EVENT_VISIBLE_IMPRESSION = "visible_impression"
@@ -191,11 +199,14 @@ internal class AssistantController(
         },
     )
 
-    /** Preparation counter; keeps an older preparation from overwriting a newer result. */
-    private val generation = AtomicLong(0)
+    /** Preparation counter; a newer preparation or a reset makes the result of an older one stale. */
+    private var generation = 0L
 
-    /** Reset counter; a reset yields Cancelled, while a newer preparation yields Superseded. */
-    private val resets = AtomicLong(0)
+    /** In-flight preparation; cancelled by a newer one or a reset. */
+    private var prepareJob: Job? = null
+
+    /** Page of the last tracked view; a retry and an opening without preparation use it. */
+    private var lastPageContext: PageContext? = null
 
     /** Dialog epoch; incremented on a new chat or identity change to invalidate product refs. */
     private var epoch = 0L
@@ -267,14 +278,14 @@ internal class AssistantController(
     /** Sends deferred until the chat is shown. */
     private val pendingDisplay = mutableListOf<() -> Unit>()
 
-    /** Current start screen; cleared as soon as a new preparation starts. */
+    /** Last successful preparation; kept when a later one fails. */
     var config by mutableStateOf<AssistantConfig?>(null)
         private set
 
     var isPreparing by mutableStateOf(false)
         private set
 
-    /** Error text shown in place of the greeting when preparation fails. */
+    /** Error text shown in place of the greeting when no preparation has succeeded. */
     var startScreenError by mutableStateOf<String?>(null)
         private set
 
@@ -287,7 +298,7 @@ internal class AssistantController(
     var productBlockBuilder: AssistantProductBlockBuilder? = null
     var actionHandler: AssistantActionHandler? = null
 
-    /** Required before preparation; without it [prepare] returns InvalidConfiguration. */
+    /** Required before preparation; without it [prepare] is skipped. */
     var settings by mutableStateOf<AssistantSettings?>(null)
 
     val copyEnabled: Boolean
@@ -302,7 +313,9 @@ internal class AssistantController(
 
     /** Fully resets the assistant on identity change or dispose. Must be called on the main thread. */
     fun reset() {
-        resets.incrementAndGet()
+        generation++
+        prepareJob?.cancel()
+        prepareJob = null
         config = null
         isPreparing = false
         startScreenError = null
@@ -313,16 +326,20 @@ internal class AssistantController(
         resumeChecked = false
     }
 
-    /** Called when the chat is shown. Product impressions are counted anew for each opening. */
+    /**
+     * Called when the chat is shown. Product impressions are counted anew for each opening.
+     * Without a preparation, one starts for the last tracked page; the opening is reported once it succeeds.
+     */
     fun onAssistantOpened() {
         reportedImpressions.clear()
         pendingTap = null
         isPresented = true
 
         openContext = dialogContext ?: config?.context
+        if (config == null && !isPreparing && startScreenError == null) startPreparation()
         resumeIfNeeded()
 
-        track(AssistantLifecycleEvent.DialogOpen)
+        if (openContext != null) track(AssistantLifecycleEvent.DialogOpen)
 
         val pending = pendingDisplay.toList()
         pendingDisplay.clear()
@@ -999,7 +1016,7 @@ internal class AssistantController(
             return
         }
 
-        dialogContext = context
+        dialogContext = latest(context)
         suggestsAnswer = lastAnswer
         dialogState = dialogState.copy(
             items = items,
@@ -1020,6 +1037,10 @@ internal class AssistantController(
         uid = context.uid,
         access = context.access,
     )
+
+    /** The prepared context if it belongs to the same user as [context], otherwise [context]. */
+    private fun latest(context: AssistantDialogContext): AssistantDialogContext =
+        config?.context?.takeIf { ownerOf(it) == ownerOf(context) } ?: context
 
     private fun wireName(trafficType: AssistantTrafficType): String = when (trafficType) {
         AssistantTrafficType.Real -> "real"
@@ -1261,223 +1282,194 @@ internal class AssistantController(
         return host.isNotEmpty() && host[0].isLetterOrDigit()
     }
 
-    suspend fun prepare(
-        assistantSelector: String,
-        pageContext: PageContext,
-        timeoutMillis: Long,
-        options: Options,
-        contentSettings: ContentSettings,
-        identity: SessionManager.Request,
-        destination: EventDestination,
-    ): AssistantPrepareResult {
-        val access = settings?.access
-            ?: return invalidConfiguration("Assistant access mode is not set")
-        if (assistantSelector.isBlank()) {
-            return invalidConfiguration("assistantSelector is blank")
-        }
-        if (timeoutMillis <= 0) {
-            return invalidConfiguration("timeoutMillis must be positive")
-        }
-        if (productBlockBuilder == null || actionHandler == null) {
-            return invalidConfiguration("Product block builder or action handler is not registered")
-        }
+    /** Prepares the assistant for the tracked [pageContext] in the background; a newer preparation replaces it. */
+    fun prepare(pageContext: PageContext) {
+        lastPageContext = pageContext
+        startPreparation()
+    }
 
-        val myGeneration = generation.incrementAndGet()
-        val myResets = resets.get()
-        val startedAt = System.nanoTime()
-        config = null
+    /** Repeats the preparation for the last tracked page after it failed. */
+    fun retryPrepare() {
+        startPreparation()
+    }
+
+    /**
+     * Starts a preparation for the last tracked page. Without the settings, the builder, the handler
+     * or a tracked page it is skipped; the open chat then shows the preparation error.
+     */
+    private fun startPreparation() {
+        generation++
+        prepareJob?.cancel()
+        prepareJob = null
+        isPreparing = false
         startScreenError = null
+
+        val settings = settings
+        val pageContext = lastPageContext
+        val problem = when {
+            settings == null -> "Assistant settings are not set"
+            settings.selector.isBlank() -> "Assistant selector is blank"
+            productBlockBuilder == null || actionHandler == null ->
+                "Product block builder or action handler is not registered"
+            pageContext == null -> "No tracked view to prepare the assistant for"
+            else -> null
+        }
+        if (settings == null || pageContext == null || problem != null) {
+            Logger.i(TAG, "Assistant is not prepared: $problem")
+            if (isPresented && config == null) startScreenError = PREPARE_ERROR
+            return
+        }
+
+        val myGeneration = generation
+        val environment = environment()
         isPreparing = true
-
-        // Staleness check and result must run together on the main thread, where reset() also runs.
-        suspend fun finish(result: () -> AssistantPrepareResult): AssistantPrepareResult =
-            withContext(Dispatchers.Main) {
-                outdated(myGeneration, myResets) ?: result().also {
-                    reportPrepareFailure(it)
-                }
-            }
-
-        try {
-            val outcome = try {
-                withTimeoutOrNull(timeoutMillis) {
-                    ChooseOutcome(
-                        repository.chooseBySelectorWithDetails(
-                            selector = assistantSelector,
-                            options = options,
-                            contentSettings = contentSettings,
-                            identity = identity,
-                            pageContext = pageContext,
-                        )?.data
-                    )
-                }
+        prepareJob = scope.launch {
+            val prepared = try {
+                loadConfig(settings, pageContext, environment)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Logger.e(TAG, "prepareAssistant failed: ${e.javaClass.simpleName}")
-                return finish {
-                    AssistantPrepareResult.Failure(
-                        AssistantError(AssistantErrorCode.Network, e.message)
-                    )
-                }
-            }
-
-            outdated(myGeneration, myResets)?.let { return it }
-
-            if (outcome == null) {
-                return finish { timedOut() }
-            }
-
-            val response = outcome.response
-            if (response == null) {
-                return finish {
-                    AssistantPrepareResult.Failure(
-                        AssistantError(
-                            AssistantErrorCode.Network,
-                            "No response for $assistantSelector"
-                        )
-                    )
-                }
-            }
-
-            val variations = response.data.asSequence().flatMap { it.payload.asSequence() }
-
-            val rawConfigs = variations
-                .flatMap { it.contents.asSequence() }
-                .mapNotNull { it.custom?.json }
-                .toList()
-
-            if (rawConfigs.isEmpty()) {
-                return finish {
-                    AssistantPrepareResult.Unavailable(
-                        AssistantUnavailableReason.NoMatchingConfiguration
-                    )
-                }
-            }
-
-            if (rawConfigs.distinct().size > 1) {
-                return finish {
-                    invalidConfiguration("Several different configurations for $assistantSelector")
-                }
-            }
-
-            val json = try {
-                JSONObject(rawConfigs.first())
-            } catch (e: Throwable) {
-                return finish {
-                    invalidConfiguration("Malformed assistant custom.json: ${e.message}")
-                }
-            }
-
-            if (!json.has("enabled")) {
-                return finish {
-                    invalidConfiguration("Assistant configuration has no enabled flag")
-                }
-            }
-
-            if (!json.optBoolean("enabled", false)) {
-                return finish {
-                    AssistantPrepareResult.Unavailable(AssistantUnavailableReason.Disabled)
-                }
-            }
-
-            val uid = response.user?.uid?.takeIf { it.isNotBlank() }
-                ?: repository.userForRequest(identity.customUser).uid?.takeIf { it.isNotBlank() }
-            if (uid == null) {
-                return finish {
-                    AssistantPrepareResult.Failure(
-                        AssistantError(
-                            AssistantErrorCode.InvalidResponse,
-                            "No user uid for $assistantSelector",
-                        )
-                    )
-                }
-            }
-
-            val remainingMillis = timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-            val owner = AssistantAccessOwner(section = section, uid = uid, access = access)
-            val token = if (remainingMillis > 0) {
-                withTimeoutOrNull(remainingMillis) { accessManager.token(owner) }
-            } else {
+                Logger.e(TAG, "Assistant preparation failed: ${e.javaClass.simpleName}", e)
                 null
             }
+            if (myGeneration != generation) return@launch
 
-            outdated(myGeneration, myResets)?.let { return it }
-
-            when (token) {
-                null -> return finish { timedOut() }
-                is AssistantApiResult.Failure -> return finish {
-                    AssistantPrepareResult.Failure(token.failure.toError("No Shopping API token"))
-                }
-                is AssistantApiResult.Success -> Unit
-            }
-
-            val resumeBinding = settings?.resume
-                ?.takeIf { it.enabled }
-                ?.let { resumer.binding(owner, it.ttlMillis) }
-
-            val suggests = json.optJSONArray("suggests")?.let { array ->
-                (0 until array.length()).mapNotNull { index ->
-                    array.optString(index).takeIf { it.isNotBlank() }
-                }
-            }.orEmpty()
-
-            val campaignId = variations
-                .firstOrNull { variation -> variation.contents.any { it.custom?.json != null } }
-                ?.campaignId
-
-            val prepared = AssistantConfig(
-                startScreen = AssistantStartScreen(
-                    title = json.optString("title").takeIf { it.isNotBlank() } ?: DEFAULT_TITLE,
-                    subtitle = json.optString("subtitle"),
-                    suggests = suggests,
-                ),
-                context = AssistantDialogContext(
-                    uid = uid,
-                    pageContext = pageContext,
-                    campaignId = campaignId,
-                    identity = identity,
-                    access = access,
-                    options = options,
-                    destination = destination,
-                ),
-                resumeBinding = resumeBinding,
-            )
-
-            return finish {
-                config = prepared
-                isPreparing = false
-                if (isPresented) resumeIfNeeded()
-                AssistantPrepareResult.Ready
-            }
-        } finally {
-            if (myGeneration == generation.get()) {
-                isPreparing = false
+            prepareJob = null
+            isPreparing = false
+            if (prepared != null) {
+                applyConfig(prepared)
+            } else if (config == null) {
+                startScreenError = PREPARE_ERROR
             }
         }
     }
 
-    /** Shows the preparation error on the start screen; the result is reported to the app, not to analytics. */
-    private fun reportPrepareFailure(result: AssistantPrepareResult) {
-        if (result is AssistantPrepareResult.Failure) startScreenError = PREPARE_ERROR
+    /** Makes [prepared] current for the start screen, the ongoing dialog and the open chat. */
+    private fun applyConfig(prepared: AssistantConfig) {
+        config = prepared
+        dialogContext = dialogContext?.let(::latest)
+        if (!isPresented) return
+
+        val reportOpen = openContext == null
+        openContext = dialogContext ?: prepared.context
+        resumeIfNeeded()
+        if (reportOpen) track(AssistantLifecycleEvent.DialogOpen)
     }
 
-    /** Returns Cancelled after a reset, Superseded after a newer preparation, or null if still current. */
-    private fun outdated(myGeneration: Long, myResets: Long): AssistantPrepareResult? = when {
-        resets.get() != myResets -> AssistantPrepareResult.Cancelled
-        generation.get() != myGeneration -> AssistantPrepareResult.Superseded
-        else -> null
+    /** Loads the start screen and the dialog context; null if the assistant cannot be shown. */
+    private suspend fun loadConfig(
+        settings: AssistantSettings,
+        pageContext: PageContext,
+        environment: AssistantPrepareEnvironment,
+    ): AssistantConfig? {
+        val selector = settings.selector
+        val startedAt = System.nanoTime()
+
+        val outcome = try {
+            withTimeoutOrNull(PREPARE_TIMEOUT_MILLIS) {
+                ChooseOutcome(
+                    repository.chooseBySelectorWithDetails(
+                        selector = selector,
+                        options = environment.options,
+                        contentSettings = environment.contentSettings,
+                        identity = environment.identity,
+                        pageContext = pageContext,
+                    )?.data
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return notPrepared("Campaign request failed: ${e.javaClass.simpleName}")
+        } ?: return notPrepared("Preparation timed out")
+
+        val response = outcome.response ?: return notPrepared("No response for $selector")
+
+        val variations = response.data.asSequence().flatMap { it.payload.asSequence() }
+
+        val rawConfigs = variations
+            .flatMap { it.contents.asSequence() }
+            .mapNotNull { it.custom?.json }
+            .toList()
+
+        if (rawConfigs.isEmpty()) {
+            return notPrepared("No assistant configuration for $selector")
+        }
+
+        if (rawConfigs.distinct().size > 1) {
+            return notPrepared("Several different configurations for $selector")
+        }
+
+        val json = try {
+            JSONObject(rawConfigs.first())
+        } catch (e: Throwable) {
+            return notPrepared("Malformed assistant custom.json: ${e.message}")
+        }
+
+        if (!json.has("enabled")) {
+            return notPrepared("Assistant configuration has no enabled flag")
+        }
+
+        if (!json.optBoolean("enabled", false)) {
+            return notPrepared("Assistant is disabled for $selector")
+        }
+
+        val uid = response.user?.uid?.takeIf { it.isNotBlank() }
+            ?: repository.userForRequest(environment.identity.customUser).uid?.takeIf { it.isNotBlank() }
+            ?: return notPrepared("No user uid for $selector")
+
+        val remainingMillis = PREPARE_TIMEOUT_MILLIS - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        val owner = AssistantAccessOwner(section = section, uid = uid, access = settings.access)
+        val token = if (remainingMillis > 0) {
+            withTimeoutOrNull(remainingMillis) { accessManager.token(owner) }
+        } else {
+            null
+        }
+
+        when (token) {
+            null -> return notPrepared("Preparation timed out")
+            is AssistantApiResult.Failure -> return notPrepared("No Shopping API token: ${token.failure.analyticsMessage}")
+            is AssistantApiResult.Success -> Unit
+        }
+
+        val resumeBinding = settings.resume
+            .takeIf { it.enabled }
+            ?.let { resumer.binding(owner, it.ttlMillis) }
+
+        val suggests = json.optJSONArray("suggests")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index).takeIf { it.isNotBlank() }
+            }
+        }.orEmpty()
+
+        val campaignId = variations
+            .firstOrNull { variation -> variation.contents.any { it.custom?.json != null } }
+            ?.campaignId
+
+        return AssistantConfig(
+            startScreen = AssistantStartScreen(
+                title = json.optString("title").takeIf { it.isNotBlank() } ?: DEFAULT_TITLE,
+                subtitle = json.optString("subtitle"),
+                suggests = suggests,
+            ),
+            context = AssistantDialogContext(
+                uid = uid,
+                pageContext = pageContext,
+                campaignId = campaignId,
+                identity = environment.identity,
+                access = settings.access,
+                options = environment.options,
+                destination = environment.destination,
+            ),
+            resumeBinding = resumeBinding,
+        )
+    }
+
+    /** Logs why the assistant is not prepared; the reason is not reported to analytics. */
+    private fun notPrepared(reason: String): AssistantConfig? {
+        Logger.i(TAG, "Assistant is not prepared: $reason")
+        return null
     }
 
     private class ChooseOutcome(val response: ContentResponse?)
-
-    private fun timedOut(): AssistantPrepareResult = AssistantPrepareResult.Failure(
-        AssistantError(AssistantErrorCode.Timeout, "Preparation timed out")
-    )
-
-    private fun invalidConfiguration(message: String): AssistantPrepareResult {
-        Logger.i(TAG, message)
-        return AssistantPrepareResult.Failure(
-            AssistantError(AssistantErrorCode.InvalidConfiguration, message)
-        )
-    }
 }

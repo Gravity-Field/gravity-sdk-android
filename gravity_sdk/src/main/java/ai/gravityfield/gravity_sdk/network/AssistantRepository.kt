@@ -1,7 +1,6 @@
 package ai.gravityfield.gravity_sdk.network
 
 import ai.gravityfield.gravity_sdk.models.PageContext
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantError
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantErrorCode
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingDialogsPage
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingGenerateResponse
@@ -113,9 +112,7 @@ internal data class AssistantApiFailure(
     val code: AssistantErrorCode,
     val status: Int? = null,
     val serverCode: String? = null,
-) {
-    fun toError(message: String? = null) = AssistantError(code, message, status, serverCode)
-}
+)
 
 internal sealed interface AssistantApiResult<out T> {
 

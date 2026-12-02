@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
         GravitySDK.instance.setAssistantActionHandler(AssistantActionHandlerImpl)
         GravitySDK.instance.setAssistantSettings(
             AssistantSettings(
+                selector = "assistant_sdk_gate",
                 access = AssistantAccess.Guest,
                 resume = AssistantResume(enabled = true),
                 dialogsListEnabled = true,

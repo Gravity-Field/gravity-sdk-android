@@ -3,7 +3,6 @@ package ai.gravityfield.sdk
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.ContextType
 import ai.gravityfield.gravity_sdk.models.PageContext
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantPrepareResult
 import ai.gravityfield.gravity_sdk.network.ContentResponse
 import ai.gravityfield.sdk.ui.theme.GravitySDKTheme
 import android.os.Bundle
@@ -50,7 +49,6 @@ private val SnackbarBackground = Color(0xFF99E2B4)
 private val SnackbarContentColor = Color(0xFF054F31)
 
 private const val ASSISTANT_ENTRY_SELECTOR = "assistant_sdk_entry"
-private const val ASSISTANT_SELECTOR = "assistant_sdk_gate"
 
 @Composable
 private fun AssistantSnackbar(message: String) {
@@ -72,8 +70,14 @@ private fun AssistantSnackbar(message: String) {
     }
 }
 
-/** Demo screen that prepares the assistant on start and shows the entry button once it is ready. */
+/** Demo screen that tracks its view, which prepares the assistant, and shows the entry button if it is enabled. */
 class AssistantDemoActivity : ComponentActivity() {
+
+    private val pageContext = PageContext(
+        type = ContextType.HOMEPAGE,
+        data = emptyList(),
+        location = "homepage",
+    )
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,7 +90,8 @@ class AssistantDemoActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) {
-                    assistantEntryTitle = prepareAssistantEntry()
+                    GravitySDK.instance.trackView(pageContext, this@AssistantDemoActivity)
+                    assistantEntryTitle = loadAssistantEntry()
                 }
 
                 LaunchedEffect(Unit) {
@@ -153,17 +158,8 @@ class AssistantDemoActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Loads the entry button campaign and prepares the assistant.
-     * Returns the button title if preparation is Ready, otherwise null.
-     */
-    private suspend fun prepareAssistantEntry(): String? {
-        val pageContext = PageContext(
-            type = ContextType.HOMEPAGE,
-            data = emptyList(),
-            location = "homepage",
-        )
-
+    /** Loads the entry button campaign; returns the button title if the assistant is enabled, otherwise null. */
+    private suspend fun loadAssistantEntry(): String? {
         val entryResponse = GravitySDK.instance.getContentBySelector(
             selector = ASSISTANT_ENTRY_SELECTOR,
             pageContext = pageContext,
@@ -174,14 +170,7 @@ class AssistantDemoActivity : ComponentActivity() {
             Log.d(TAG, "Assistant entry is disabled")
             return null
         }
-
-        val result = GravitySDK.instance.prepareAssistant(
-            assistantSelector = ASSISTANT_SELECTOR,
-            pageContext = pageContext,
-        )
-        Log.d(TAG, "prepareAssistant: $result")
-
-        return if (result is AssistantPrepareResult.Ready) entry.title else null
+        return entry.title
     }
 
     private fun parseAssistantEntry(response: ContentResponse?): AssistantEntry? {
