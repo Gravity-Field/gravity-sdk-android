@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 trafficType = AssistantTrafficType.Test,
             )
         )
+        AssistantEntrySession.load()
 
         enableEdgeToEdge()
         setContent {

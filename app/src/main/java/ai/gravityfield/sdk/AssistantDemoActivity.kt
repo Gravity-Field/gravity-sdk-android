@@ -3,10 +3,8 @@ package ai.gravityfield.sdk
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.models.ContextType
 import ai.gravityfield.gravity_sdk.models.PageContext
-import ai.gravityfield.gravity_sdk.network.ContentResponse
 import ai.gravityfield.sdk.ui.theme.GravitySDKTheme
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,23 +30,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
-
-private const val TAG = "GravitySDK"
 
 private val SnackbarBackground = Color(0xFF99E2B4)
 private val SnackbarContentColor = Color(0xFF054F31)
-
-private const val ASSISTANT_ENTRY_SELECTOR = "assistant_sdk_entry"
 
 @Composable
 private fun AssistantSnackbar(message: String) {
@@ -70,7 +60,7 @@ private fun AssistantSnackbar(message: String) {
     }
 }
 
-/** Demo screen that tracks its view, which prepares the assistant, and shows the entry button if it is enabled. */
+/** Demo screen of a visit. The entry button comes from the home screen; opening this screen tracks the view. */
 class AssistantDemoActivity : ComponentActivity() {
 
     private val pageContext = PageContext(
@@ -86,12 +76,11 @@ class AssistantDemoActivity : ComponentActivity() {
 
         setContent {
             GravitySDKTheme {
-                var assistantEntryTitle by remember { mutableStateOf<String?>(null) }
+                val entry = AssistantEntrySession.entry
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) {
                     GravitySDK.instance.trackView(pageContext, this@AssistantDemoActivity)
-                    assistantEntryTitle = loadAssistantEntry()
                 }
 
                 LaunchedEffect(Unit) {
@@ -132,7 +121,7 @@ class AssistantDemoActivity : ComponentActivity() {
                             text = "Ваш экран с ассистентом",
                         )
 
-                        assistantEntryTitle?.let { title ->
+                        if (entry != null && entry.enabled) {
                             val assistantContext = LocalContext.current
                             ExtendedFloatingActionButton(
                                 modifier = Modifier
@@ -149,7 +138,7 @@ class AssistantDemoActivity : ComponentActivity() {
                                         contentDescription = null,
                                     )
                                 },
-                                text = { Text(text = title) },
+                                text = { Text(text = entry.title) },
                             )
                         }
                     }
@@ -157,47 +146,4 @@ class AssistantDemoActivity : ComponentActivity() {
             }
         }
     }
-
-    /** Loads the entry button campaign; returns the button title if the assistant is enabled, otherwise null. */
-    private suspend fun loadAssistantEntry(): String? {
-        val entryResponse = GravitySDK.instance.getContentBySelector(
-            selector = ASSISTANT_ENTRY_SELECTOR,
-            pageContext = pageContext,
-        )
-
-        val entry = parseAssistantEntry(entryResponse)
-        if (entry == null || !entry.enabled) {
-            Log.d(TAG, "Assistant entry is disabled")
-            return null
-        }
-        return entry.title
-    }
-
-    private fun parseAssistantEntry(response: ContentResponse?): AssistantEntry? {
-        val raw = response?.data
-            ?.firstOrNull()
-            ?.payload
-            ?.firstOrNull()
-            ?.contents
-            ?.firstOrNull()
-            ?.custom
-            ?.json
-            ?: return null
-
-        return try {
-            val json = JSONObject(raw)
-            AssistantEntry(
-                enabled = json.optBoolean("enabled", false),
-                title = json.optString("title"),
-            )
-        } catch (e: Throwable) {
-            Log.e(TAG, "Failed to parse assistant entry", e)
-            null
-        }
-    }
-
-    private data class AssistantEntry(
-        val enabled: Boolean,
-        val title: String,
-    )
 }
