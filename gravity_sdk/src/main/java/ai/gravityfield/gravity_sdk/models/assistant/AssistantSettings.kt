@@ -16,14 +16,14 @@ data class AssistantSettings(
     val copyEnabled: Boolean = false,
     val trafficType: AssistantTrafficType = AssistantTrafficType.Real,
     /** Image of the assistant; the built-in avatar if null. */
-    val icon: AssistantIcon? = null,
+    val image: AssistantImage? = null,
 )
 
 /**
  * Image of the assistant, a vector or bitmap drawable. On the start screen it fills [width] × [height],
  * keeping its proportions and cropping what does not fit; next to answers it is cropped to a circle.
  */
-data class AssistantIcon(
+data class AssistantImage(
     @DrawableRes val resId: Int,
     val width: Dp = 88.dp,
     val height: Dp = 88.dp,

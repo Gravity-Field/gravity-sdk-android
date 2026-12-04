@@ -7,7 +7,7 @@ import ai.gravityfield.gravity_sdk.assistant.AssistantMessageSource
 import ai.gravityfield.gravity_sdk.assistant.AssistantStartScreen
 import ai.gravityfield.gravity_sdk.assistant.AssistantSuggestion
 import ai.gravityfield.gravity_sdk.assistant.FeedbackStatus
-import ai.gravityfield.gravity_sdk.models.assistant.AssistantIcon
+import ai.gravityfield.gravity_sdk.models.assistant.AssistantImage
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductBlockBuilder
 import ai.gravityfield.gravity_sdk.models.assistant.AssistantProductLayout
 import ai.gravityfield.gravity_sdk.models.assistant.ShoppingDialog
@@ -135,7 +135,7 @@ private const val InputMaxLines = 4
 private const val INPUT_STATE_KEY = "input"
 
 /** Image of the assistant set by the app; the built-in avatar if null. */
-private val LocalAssistantIcon = staticCompositionLocalOf<AssistantIcon?> { null }
+private val LocalAssistantImage = staticCompositionLocalOf<AssistantImage?> { null }
 
 /**
  * Keyboard padding matching the window mode GravitySDK sets during the chat:
@@ -157,7 +157,7 @@ internal fun GravityAssistantContent(
     startScreen: AssistantStartScreen?,
     isPreparing: Boolean,
     startScreenError: String?,
-    icon: AssistantIcon?,
+    image: AssistantImage?,
     state: AssistantDialogState,
     productBlockBuilder: AssistantProductBlockBuilder?,
     copyEnabled: Boolean,
@@ -182,7 +182,7 @@ internal fun GravityAssistantContent(
     // Keeps the chat scroll position and draft while the dialogs list is shown.
     val chatState = rememberSaveableStateHolder()
 
-    CompositionLocalProvider(LocalAssistantIcon provides icon) {
+    CompositionLocalProvider(LocalAssistantImage provides image) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.White,
@@ -994,15 +994,15 @@ private fun AssistantInput(
 /** The app image in its own size, or the built-in avatar. */
 @Composable
 private fun WelcomeImage() {
-    val icon = LocalAssistantIcon.current
-    if (icon == null) {
+    val image = LocalAssistantImage.current
+    if (image == null) {
         AssistantAvatar(size = WelcomeAvatarSize)
         return
     }
 
     Image(
-        modifier = Modifier.size(width = icon.width, height = icon.height),
-        painter = painterResource(icon.resId),
+        modifier = Modifier.size(width = image.width, height = image.height),
+        painter = painterResource(image.resId),
         contentDescription = null,
         contentScale = ContentScale.Crop,
     )
@@ -1011,13 +1011,13 @@ private fun WelcomeImage() {
 /** The app image cropped to a circle, or the built-in avatar. */
 @Composable
 private fun AssistantAvatar(size: Dp) {
-    val icon = LocalAssistantIcon.current
-    if (icon != null) {
+    val image = LocalAssistantImage.current
+    if (image != null) {
         Image(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape),
-            painter = painterResource(icon.resId),
+            painter = painterResource(image.resId),
             contentDescription = null,
             contentScale = ContentScale.Crop,
         )

@@ -864,7 +864,7 @@ class GravitySDK private constructor(
                 startScreen = assistantController.config?.startScreen,
                 isPreparing = assistantController.isPreparing,
                 startScreenError = assistantController.startScreenError,
-                icon = assistantController.settings?.icon,
+                image = assistantController.settings?.image,
                 state = assistantController.dialogState,
                 productBlockBuilder = assistantController.productBlockBuilder,
                 copyEnabled = assistantController.copyEnabled,
