@@ -76,14 +76,11 @@ internal fun ItemsRow(
             .conditional(height != null) {
                 height(height!!.dp)
             }
+            .conditional(style.backgroundColor != null) { background(style.backgroundColor!!) }
     ) {
         LazyRow(
             modifier = Modifier
-                .fillMaxWidth()
-                .conditional(style.backgroundColor != null)
-                {
-                    background(color = style.backgroundColor!!)
-                },
+                .fillMaxWidth(),
             state = listState,
             contentPadding = paddingValues,
             horizontalArrangement = Arrangement.spacedBy(rowSpacing),

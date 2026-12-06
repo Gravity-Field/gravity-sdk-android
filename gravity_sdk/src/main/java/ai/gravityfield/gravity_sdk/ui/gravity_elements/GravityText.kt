@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -80,7 +81,7 @@ internal fun GravityText(
                 fillMaxWidth()
             }
             .conditional(element.onClick != null) {
-                clickable { onClickCallback.invoke(element.onClick!!) }
+                clickable(role=if(item != null) Role.Button else null) { onClickCallback.invoke(element.onClick!!) }
             }
             .padding(paddingValues),
         text = text ?: "",

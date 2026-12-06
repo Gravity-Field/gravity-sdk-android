@@ -1,6 +1,5 @@
 package ai.gravityfield.gravity_sdk.models
 
-import ai.gravityfield.gravity_sdk.network.withoutNulls
 
 data class Variables(
     val frameUI: FrameUI?,
@@ -39,10 +38,23 @@ data class Variables(
     inline fun <reified T> valueOf(key: String): T? = raw[key] as? T
 
     companion object {
+        /** Match main's null cleaning everywhere except the newly defined form subtrees. */
+        @Suppress("UNCHECKED_CAST")
+        private fun cleanLegacyValues(value: Any): Any = when (value) {
+            is Map<*, *> -> {
+                val fields = value as Map<String, Any?>
+                if (Element.hasFormFields(fields)) fields
+                else fields.mapNotNull { (key, entry) -> entry?.let { key to cleanLegacyValues(it) } }.toMap()
+            }
+            is List<*> -> value.mapNotNull { it?.let(::cleanLegacyValues) }
+            else -> value
+        }
+
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): Variables {
-            // Typed fields are parsed as before, from a copy without the nulls kept for raw
-            val typed = json.withoutNulls()
+            // Legacy hooks use the cleaned shape; form subtrees retain explicit nulls.
+            // A null form option is malformed and must not become an absent/default option.
+            val typed = cleanLegacyValues(json) as Map<String, Any?>
             return Variables(
                 frameUI = if (typed["frameUI"] != null) FrameUI.fromJson(typed["frameUI"] as Map<String, Any?>) else null,
                 elements = (typed["elements"] as? List<Map<String, Any?>>)?.map { Element.fromJson(it) },

@@ -13,6 +13,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.GravitySDK"
         tools:targetApi="31">
+        <activity android:name=".FormsDemoActivity" android:exported="false" android:label="SDK Forms (local)" />
         <activity
             android:name=".InlineProductsActivity"
             android:exported="false"

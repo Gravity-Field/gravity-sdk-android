@@ -1,5 +1,12 @@
 package ai.gravityfield.gravity_sdk
 
+import ai.gravityfield.gravity_sdk.forms.*
+import ai.gravityfield.gravity_sdk.ui.gravity_elements.LocalFormSession
+import ai.gravityfield.gravity_sdk.ui.gravity_elements.LocalFormOwner
+import ai.gravityfield.gravity_sdk.ui.FormWindow
+import androidx.compose.ui.window.DialogProperties
+
+
 import ai.gravityfield.gravity_sdk.outbox.EventDeliveryContext
 import ai.gravityfield.gravity_sdk.outbox.EventSubmission
 import ai.gravityfield.gravity_sdk.session.SessionManager
@@ -262,6 +269,7 @@ class GravitySDK private constructor(
             DeviceUtils.initialize(context)
             GravityRepository.sessionManager.initialize()
             val previous = _instance
+            previous?.invalidateForms()
             previous?.presentationGate?.reset()
             previous?.stopDeliveryRuntime()
             previous?.stopEventQueueRuntime()
@@ -655,6 +663,7 @@ class GravitySDK private constructor(
     }
 
     private fun invalidateUserContent() {
+        invalidateForms()
         presentationGate.reset()
         presentationRevision.invalidate()
         inlineViewCache.clear()
@@ -951,6 +960,7 @@ class GravitySDK private constructor(
             headlessDisposed = true
             headlessGeneration++
         }
+        invalidateForms()
         presentationGate.reset()
         stopEventQueueRuntime()
         // A disposed instance that is still the current one ends its queue's loop.
@@ -986,7 +996,7 @@ class GravitySDK private constructor(
                 campaignId.delayTime?.let { delay(it.toLong()) }
                 shown = prepareAndShowBackendContent(
                     activity, content, campaign, revision,
-                    reservation = reservation, contentIds = payload.contents.map { it.contentId },
+                    reservation = reservation, contentIds = payload.contents.map { it.contentId }, pageContext = pageContext,
                 )
                 if (shown) return
             } finally {
@@ -1004,9 +1014,14 @@ class GravitySDK private constructor(
         reservation: InAppPresentationGate.Reservation? = null,
         contentIds: List<String> = emptyList(),
         opening: ModalImpressionSession? = null,
+        pageContext: PageContext? = null,
+        sourceForm: FormBinding? = null,
+        sourceOpeningSequence: Long? = null,
     ): Boolean {
+        val openingSequence = sourceOpeningSequence ?: inAppOpeningSequence
         fun canPresent() = GravitySDK.instance === this@GravitySDK &&
-            presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked)
+            presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked) &&
+            (sourceForm == null || sourceForm.owns && openingSequence == inAppOpeningSequence && !sourceForm.session.finished && sessions.isCurrent(sourceForm.identity))
         if (!withContext(Dispatchers.Main) { canPresent() }) return false
 
         val prepared = resolvedContent(content, campaign, inAppPreparation) ?: run {
@@ -1019,10 +1034,10 @@ class GravitySDK private constructor(
             if (reservation != null) {
                 if (activity.window?.decorView?.isShown != true) return@withContext false
                 presentationGate.present(reservation, contentIds) {
-                    showBackendContent(activity, prepared, campaign, item, opening)
+                    showBackendContentWithContext(activity, prepared, campaign, item, opening, pageContext, content.contentId)
                 }
             } else {
-                showBackendContent(activity, prepared, campaign, item, opening)
+                showBackendContentWithContext(activity, prepared, campaign, item, opening, pageContext, content.contentId)
             }
         }
     }
@@ -1295,12 +1310,97 @@ class GravitySDK private constructor(
         }
     }
 
+    private var inAppOpeningSequence = 0L
+    private fun registerOpening(opening: ModalImpressionSession) {
+        if(!opening.registeredInAppHost) {opening.registeredInAppHost = true;inAppOpeningSequence++}
+    }
+    private val formBindings = java.util.concurrent.CopyOnWriteArrayList<FormBinding>()
+
+    private fun formBinding(content: CampaignContent, campaign: Campaign, opening: ModalImpressionSession): FormBinding? {
+        registerOpening(opening)
+        val hasForms = FormSession.containsForms(content) || campaign.payload.any { v -> v.contents.any(FormSession::containsForms) }
+        if(opening.formSession == null && hasForms) {
+            val p = opening.formPageContext
+            opening.formSession = FormSession(p.copy(data=p.data.toList(),utm=p.utm?.toMap(),attributes=p.attributes.toMap()))
+            opening.formIdentity = sessions.snapshot()
+        }
+        val session = opening.formSession ?: return null
+        val originalId = opening.formOriginalContentId ?: content.contentId
+        val variation = campaign.payload.firstOrNull { v -> v.contents.any { it.contentId == originalId } }
+        return FormBinding(session,content,campaign,opening,opening.formIdentity!!,variation).also {
+            session.owner = it.token
+            formBindings += it
+        }
+    }
+
+    private fun invalidateForms() {
+        formBindings.toList().forEach { form ->
+            form.silent = true
+            form.opening.invalidate()
+            form.session.finish("invalidated")
+            if(android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) form.dismiss()
+            else android.os.Handler(android.os.Looper.getMainLooper()).post { form.dismiss() }
+        }
+    }
+
+    private fun submitForm(form: FormBinding, model: OnClickModel, context: Context) {
+        val action = model.submitForm ?: return
+        val activity = findOwner<Activity>(context) ?: return
+        mainScope.launch(Dispatchers.Main.immediate) {
+            if(!form.owns || !sessions.isCurrent(form.identity) || GravitySDK.instance !== this@GravitySDK) return@launch
+            val openingSequence = inAppOpeningSequence
+            form.session.submit(action,form.content.variables?.elements.orEmpty(),form.variation?.campaignId,form.variation?.experienceId,
+                track = { trackEngagementEvent(Action.SUBMIT_FORM,form.content.events) },
+                emit = { event ->
+                    val delivery = repository.prepareEventDelivery()
+                    val raisedAt = Date()
+                    val acceptedOptions = SdkConfiguration.snapshot.options
+                    val acceptedIdentity = sessions.snapshot()
+                    persistenceScope.launch(EventDeliveryContext(delivery)) {
+                        try { repository.event(listOf(event),raisedAt,form.session.pageContext,acceptedOptions,acceptedIdentity) }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { Logger.e(TAG,"Form event delivery failed", cause = e) }
+                    }
+                },
+                close = { form.awaitDismiss() },
+                navigate = { effect ->
+                    if(effect.effect == "open_url") callbackTrackingEvent(FollowUrlEvent(effect.url!!,effect.urlType,form.content,form.campaign))
+                    else callbackTrackingEvent(FollowDeeplinkEvent(effect.deeplink!!,form.content,form.campaign))
+                },
+                step = { number ->
+                    val targets = form.campaign.payload.flatMap { it.contents }.filter { it.step == number }
+                    if(targets.size > 1) Logger.i(TAG,"Duplicate form step; first match selected")
+                    val target = targets.firstOrNull()
+                    if(target != null && target.deliveryMethod in listOf(DeliveryMethod.MODAL,DeliveryMethod.BOTTOM_SHEET,DeliveryMethod.FULL_SCREEN,DeliveryMethod.SNACK_BAR)) {
+                        val prepared = resolvedContent(target,form.campaign,inAppPreparation)
+                        if(prepared != null && prepared.deliveryMethod == target.deliveryMethod && form.owns && openingSequence == inAppOpeningSequence && !form.session.finished && sessions.isCurrent(form.identity) &&
+                            GravitySDK.instance === this@GravitySDK && isActivityActive(activity)) {
+                            if(showBackendContentWithContext(activity,prepared,form.campaign,opening=form.opening,originalContentId=target.contentId)) {
+                                form.silent = true
+                                form.transferring = true
+                                form.dismiss()
+                            }
+                        }
+                    }
+                },
+                report = { Logger.e(TAG,"Form callback failed") },
+            )
+        }
+    }
+
     private fun showBackendContent(
+        activity: Activity, content: CampaignContent, campaign: Campaign,
+        item: Item? = null, opening: ModalImpressionSession? = null,
+    ): Boolean = showBackendContentWithContext(activity,content,campaign,item,opening)
+
+    private fun showBackendContentWithContext(
         activity: Activity,
         content: CampaignContent,
         campaign: Campaign,
         item: Item? = null,
         opening: ModalImpressionSession? = null,
+        pageContext: PageContext? = null,
+        originalContentId: String = content.contentId,
     ): Boolean {
         if (activity.isFinishing || activity.isDestroyed || activity.window?.decorView !is ViewGroup) return false
         // A live window outlasts the gate timeout or WRIMP acknowledgement. Shared
@@ -1322,6 +1422,8 @@ class GravitySDK private constructor(
         }
         val impression = opening ?: modalImpression(content, campaign)
         val host = InAppHost(activity)
+        impression.formOriginalContentId = originalContentId
+        if (pageContext != null) impression.formPageContext = pageContext
         when (content.deliveryMethod) {
             DeliveryMethod.MODAL -> showModal(host, content, campaign, item, impression)
             DeliveryMethod.BOTTOM_SHEET -> showBottomSheet(host, content, campaign, item, impression)
@@ -1342,9 +1444,11 @@ class GravitySDK private constructor(
         item: Item?,
         opening: ModalImpressionSession,
     ) {
+        val form = formBinding(content,campaign,opening)
         val dismissController = DismissController()
-        val presentation = registerInApp(host, content, campaign, reportClose = { opening.hasAppeared && !opening.isAbandoned }) { complete ->
-            opening.explicitClose()
+        val presentation = registerInApp(host, content, campaign, reportClose = { opening.hasAppeared && !opening.isAbandoned && (form?.reportClose() ?: true) }) { complete ->
+            form?.requestDismiss()
+            if(form?.silent != true || form.transferring) opening.explicitClose()
             val attached = dismissController.listener != null
             dismissController.dismiss()
             complete(attached)
@@ -1356,6 +1460,12 @@ class GravitySDK private constructor(
             presentation.replaced = true
             presentation.close()
         }
+        form?.dismiss = ::dismiss
+        form?.awaitDismiss = {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+                presentation.close { if(continuation.isActive) continuation.resumeWith(Result.success(Unit)) }
+            }
+        }
 
         showOverlay(
             host = host,
@@ -1363,10 +1473,11 @@ class GravitySDK private constructor(
             onBack = ::dismiss,
             onExternalRemoval = ::dismiss,
             opening = opening,
+            form = form,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
-            Dialog(onDismissRequest = ::dismiss) {
+            Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(decorFitsSystemWindows = form == null)) {
                 HostRemovalObserver(::dismiss)
                 GravityModalContent(
                     content,
@@ -1400,12 +1511,14 @@ class GravitySDK private constructor(
         val container = frameUI?.container
         val cornerRadius = container?.style?.cornerRadius ?: 0.0
 
+        val form = formBinding(content,campaign,opening)
         val dismissController = DismissController()
         var requestClose: (((Boolean) -> Unit) -> Unit)? = null
-        val presentation = registerInApp(host, content, campaign, reportClose = { opening.hasAppeared && !opening.isAbandoned }) { complete ->
-            opening.explicitClose()
+        val presentation = registerInApp(host, content, campaign, reportClose = { opening.hasAppeared && !opening.isAbandoned && (form?.reportClose() ?: true) }) { complete ->
+            form?.requestDismiss()
+            if(form?.silent != true || form.transferring) opening.explicitClose()
             if (dismissController.listener == null) complete(false)
-            else if (opening.isAbandoned) { dismissController.dismiss(); complete(true) }
+            else if (opening.isAbandoned || form?.silent == true) { dismissController.dismiss(); complete(true) }
             else {
                 val close = requestClose
                 if (close != null) close(complete)
@@ -1419,6 +1532,12 @@ class GravitySDK private constructor(
             presentation.replaced = true
             presentation.close()
         }
+        form?.dismiss = ::dismiss
+        form?.awaitDismiss = {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+                presentation.close { if(continuation.isActive) continuation.resumeWith(Result.success(Unit)) }
+            }
+        }
 
         showOverlay(
             host = host,
@@ -1426,6 +1545,7 @@ class GravitySDK private constructor(
             onBack = ::dismiss,
             onExternalRemoval = ::dismiss,
             opening = opening,
+            form = form,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
@@ -1480,9 +1600,11 @@ class GravitySDK private constructor(
         item: Item?,
         opening: ModalImpressionSession,
     ) {
+        val form = formBinding(content,campaign,opening)
         val dismissController = DismissController()
-        val presentation = registerInApp(host, content, campaign, reportClose = { opening.hasAppeared && !opening.isAbandoned }) { complete ->
-            opening.explicitClose()
+        val presentation = registerInApp(host, content, campaign, reportClose = { opening.hasAppeared && !opening.isAbandoned && (form?.reportClose() ?: true) }) { complete ->
+            form?.requestDismiss()
+            if(form?.silent != true || form.transferring) opening.explicitClose()
             val attached = dismissController.listener != null
             dismissController.dismiss()
             complete(attached)
@@ -1494,6 +1616,12 @@ class GravitySDK private constructor(
             presentation.replaced = true
             presentation.close()
         }
+        form?.dismiss = ::dismiss
+        form?.awaitDismiss = {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+                presentation.close { if(continuation.isActive) continuation.resumeWith(Result.success(Unit)) }
+            }
+        }
 
         showOverlay(
             host = host,
@@ -1501,9 +1629,11 @@ class GravitySDK private constructor(
             onBack = ::dismiss,
             onExternalRemoval = ::dismiss,
             opening = opening,
+            form = form,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
+            val body: @Composable () -> Unit = {
             GravityFullScreenContent(
                 content,
                 campaign,
@@ -1520,6 +1650,8 @@ class GravitySDK private constructor(
                 },
                 item,
             )
+            }
+            if(form == null) body() else Dialog(onDismissRequest=::dismiss,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) { FormWindow { body() } }
         }
     }
 
@@ -1529,6 +1661,7 @@ class GravitySDK private constructor(
         campaign: Campaign,
         opening: ModalImpressionSession,
     ) {
+        registerOpening(opening)
         val template = content.templateSystemName
         if (template == null || template == TemplateSystemName.UNKNOWN) return
 
@@ -1664,6 +1797,17 @@ class GravitySDK private constructor(
         replaceCallback: (() -> Unit)? = null,
     ) {
         val action = onClickModel.action
+        val form = formBindings.lastOrNull { it.content === content && it.opening === opening && !it.removed }
+        if (form != null && (form.silent || !sessions.isCurrent(form.identity) ||
+            (form.owns && form.session.finished) ||
+            (!form.owns && action != Action.CLOSE && action != Action.CANCEL))) return
+        if (action == Action.SUBMIT_FORM) {
+            if (form != null) submitForm(form,onClickModel,context)
+            return
+        }
+        if (action == Action.UNKNOWN) return
+
+        if(form?.owns == true && (action == Action.CLOSE || action == Action.CANCEL)) form.session.finish("explicitClose")
 
         val closeTrackedByDismissal = dismissCallback != null &&
             action == Action.CLOSE && content.variables?.onClose?.action == Action.CLOSE
@@ -1745,11 +1889,13 @@ class GravitySDK private constructor(
                 val activity = findOwner<Activity>(context) ?: run { closeOldStep(); return }
 
                 val revision = presentationRevision.current
+                val openingSequence = inAppOpeningSequence
                 ioScope.launch {
                     var shown = false
                     try {
-                        shown = prepareAndShowBackendContent(activity, targetContent, campaign, revision, item, opening = opening)
+                        shown = prepareAndShowBackendContent(activity, targetContent, campaign, revision, item, opening = opening, sourceForm = form, sourceOpeningSequence = openingSequence)
                     } finally {
+                        if(form != null) form.transferring = shown
                         if (opening != null) {
                             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                                 // As on Flutter, the next step replaces the current one whatever
@@ -1767,7 +1913,8 @@ class GravitySDK private constructor(
 
     internal fun callbackTrackingEvent(event: TrackingEvent) {
         mainScope.launch {
-            gravityEventCallback.invoke(event)
+            try { gravityEventCallback.invoke(event) }
+            catch (e: Exception) { Logger.e(TAG, "Host event callback failed", cause = e) }
         }
     }
 
@@ -1804,6 +1951,7 @@ class GravitySDK private constructor(
         handleBack: Boolean = true,
         onExternalRemoval: () -> Unit = {},
         opening: ModalImpressionSession? = null,
+        form: FormBinding? = null,
         onAbandoned: () -> Unit = {},
         onBackground: () -> Unit = {},
         content: @Composable () -> Unit,
@@ -1831,6 +1979,7 @@ class GravitySDK private constructor(
             watcher?.let { application?.unregisterActivityLifecycleCallbacks(it) }
             watcher = null
             host.recreating = false
+            form?.let { it.removed = true; formBindings.remove(it) }
             opening?.detach(onAbandoned)
         }
         // The old Activity has no recreated successor: that is a permanent host removal.
@@ -1858,6 +2007,8 @@ class GravitySDK private constructor(
                     CompositionLocalProvider(
                         LocalAppFont provides font,
                         LocalModalImpression provides opening,
+                        LocalFormSession provides form?.session,
+                        LocalFormOwner provides form?.token,
                         LocalOverlayRemovalState provides removalState,
                         LocalPresentationAnalytics provides analytics,
                     ) {
@@ -1865,11 +2016,13 @@ class GravitySDK private constructor(
                     }
                 }
                 z = (decorView.children.maxOfOrNull { it.z } ?: 0f) + 1
-                // A recreated host may install its content after onStart; Compose still needs owners.
-                if (decorView.findViewTreeLifecycleOwner() == null) (activity as? LifecycleOwner)?.let { setViewTreeLifecycleOwner(it) }
-                if (decorView.findViewTreeSavedStateRegistryOwner() == null) (activity as? SavedStateRegistryOwner)?.let { setViewTreeSavedStateRegistryOwner(it) }
-                if (decorView.findViewTreeViewModelStoreOwner() == null) (activity as? ViewModelStoreOwner)?.let { setViewTreeViewModelStoreOwner(it) }
-                if (decorView.findViewTreeOnBackPressedDispatcherOwner() == null) (activity as? OnBackPressedDispatcherOwner)?.let { setViewTreeOnBackPressedDispatcherOwner(it) }
+                // Android may preserve the decor across recreation with the destroyed Activity's
+                // owners. The new SDK composition must follow its current Activity instead.
+                val staleOwners = decorView.findViewTreeLifecycleOwner()?.lifecycle?.currentState == Lifecycle.State.DESTROYED
+                if (staleOwners || decorView.findViewTreeLifecycleOwner() == null) (activity as? LifecycleOwner)?.let { setViewTreeLifecycleOwner(it) }
+                if (staleOwners || decorView.findViewTreeSavedStateRegistryOwner() == null) (activity as? SavedStateRegistryOwner)?.let { setViewTreeSavedStateRegistryOwner(it) }
+                if (staleOwners || decorView.findViewTreeViewModelStoreOwner() == null) (activity as? ViewModelStoreOwner)?.let { setViewTreeViewModelStoreOwner(it) }
+                if (staleOwners || decorView.findViewTreeOnBackPressedDispatcherOwner() == null) (activity as? OnBackPressedDispatcherOwner)?.let { setViewTreeOnBackPressedDispatcherOwner(it) }
             }
             if (opening != null) {
                 val owner = activity as? LifecycleOwner
@@ -1899,6 +2052,10 @@ class GravitySDK private constructor(
                 })
             }
             dismissController.listener = {
+                if (form != null) {
+                    (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                        .hideSoftInputFromWindow(view.windowToken, 0)
+                }
                 (view.parent as? ViewGroup)?.removeView(view)
                 dismissController.dispose()
                 // Closed while waiting for the recreated Activity: nothing will detach later.

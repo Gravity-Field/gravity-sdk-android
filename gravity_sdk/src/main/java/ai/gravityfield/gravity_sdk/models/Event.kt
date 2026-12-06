@@ -12,7 +12,8 @@ enum class Action {
     REQUEST_PUSH,
     REQUEST_TRACKING,
     OPEN_STEP,
-    UNKNOWN;
+    UNKNOWN,
+    SUBMIT_FORM;
 
     companion object {
         fun fromString(type: String): Action {
@@ -28,6 +29,7 @@ enum class Action {
                 "request_push" -> REQUEST_PUSH
                 "request_tracking" -> REQUEST_TRACKING
                 "open_step" -> OPEN_STEP
+                "submit_form" -> SUBMIT_FORM
                 else -> UNKNOWN
             }
         }

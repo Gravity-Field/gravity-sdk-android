@@ -74,7 +74,11 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.GRAVITY_DEMO_API_KEY.isBlank() || BuildConfig.GRAVITY_DEMO_SECTION.isBlank()) {
             setContent {
                 GravitySDKTheme {
-                    Text("Set gravity.demo.apiKey and gravity.demo.section in local.properties to start the demo.")
+                    Column {
+                        Text("Set gravity.demo.apiKey and gravity.demo.section in local.properties to start the demo.")
+                        Button(onClick={ startActivity(Intent(this@MainActivity,FormsDemoActivity::class.java)) }) { Text("SDK forms with local server") }
+                        Button(onClick={ startActivity(Intent(this@MainActivity,FormsDemoActivity::class.java).putExtra("viewHost",true)) }) { Text("SDK forms in View host") }
+                    }
                 }
             }
             return
