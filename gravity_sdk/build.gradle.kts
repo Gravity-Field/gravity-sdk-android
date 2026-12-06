@@ -27,6 +27,7 @@ android {
     sourceSets {
         getByName("test").java.srcDir("src/testSupport/java")
         getByName("androidTest").java.srcDir("src/testSupport/java")
+        getByName("androidTest").assets.srcDir("src/test/resources/feature-parity")
     }
 
     buildFeatures {
@@ -98,6 +99,8 @@ dependencies {
     implementation(gravitySdk.multiplatform.settings)
     implementation(gravitySdk.coil.compose)
     implementation(gravitySdk.coil.network)
+    testImplementation(gravitySdk.kotlinx.coroutines.test)
+    androidTestImplementation(gravitySdk.kotlinx.coroutines.test)
     testImplementation(gravitySdk.junit)
     testImplementation(gravitySdk.kotlinx.coroutines.test)
     testImplementation(gravitySdk.robolectric)

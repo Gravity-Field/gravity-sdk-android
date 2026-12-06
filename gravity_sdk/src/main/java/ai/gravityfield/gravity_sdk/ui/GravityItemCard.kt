@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.compose.rememberAsyncImagePainter
@@ -55,12 +57,13 @@ internal fun GravityItemCard(
     Box(
         modifier = Modifier
             .size(width = width, height = height)
+            .clip(RoundedCornerShape(cornerRadius))
             .background(
                 color = backgroundColor,
                 shape = RoundedCornerShape(cornerRadius)
             )
             .conditional(onClick != null) {
-                clickable(interactionSource = interactionSource, onClick = {
+                clickable(interactionSource = interactionSource, role = Role.Button, onClick = {
                     onClickCallback.invoke(onClick!!.copy(itemId = item.id))
                 }, indication = null)
             },

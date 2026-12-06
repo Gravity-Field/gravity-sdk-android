@@ -8,6 +8,8 @@ import ai.gravityfield.gravity_sdk.models.OnClickModel
 import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.GravityElements
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
+import ai.gravityfield.gravity_sdk.ui.gravity_elements.LocalFormSession
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +36,7 @@ internal fun GravityBottomSheetContent(
     item: Item?,
 ) {
     val scrollState = rememberScrollState()
+    val hasForm = LocalFormSession.current != null
     val frameUi = content.variables?.frameUI
     val container = frameUi?.container
     val style = container?.style
@@ -54,6 +57,7 @@ internal fun GravityBottomSheetContent(
         }
     }
 
+    FormWindow(enabled=hasForm) {
     ModalVisibilityDetector {
         Box(
             modifier = Modifier
@@ -82,7 +86,7 @@ internal fun GravityBottomSheetContent(
                     }
                     .fillMaxWidth()
                     .conditional(hasWeightedSpacer) { fillMaxHeight() }
-                    .conditional(hasGrid) { verticalScroll(scrollState) },
+                    .conditional(hasGrid || hasForm) { verticalScroll(scrollState) },
                 horizontalAlignment = horizontalAlignment,
             ) {
                 GravityElements(content, campaign, onClickCallback, item)
@@ -92,5 +96,6 @@ internal fun GravityBottomSheetContent(
                 CloseButton(it, onClickCallback)
             }
         }
+    }
     }
 }

@@ -5,6 +5,9 @@
 - Absent user fields are no longer sent as null in requests.
 - Compatible pending content requests are combined into one /choose request and deduplicated; each caller still gets its own result.
 - Content requests already sent keep their user and session across a repeated initialize or identity change.
+- Add in-app text and option inputs, conditional visibility and validated form submission through the offline event queue, with step, close, URL and deeplink effects.
+- Keep form state across Activity recreation and inputs above the keyboard, including fullscreen dialogs with zero IME insets.
+- Add `Action.SUBMIT_FORM`; host code with an exhaustive `when` over `Action` needs a new branch.
 
 ## 1.4.0
 

@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
  * content list. Every answer carries [responseUser].
  */
 internal class RecordingServer {
-    data class Request(val path: String, val body: JSONObject)
+    data class Request(val path: String, val body: JSONObject, val headers: Map<String,String> = emptyMap())
 
     private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val requests = CopyOnWriteArrayList<Request>()
@@ -75,10 +75,12 @@ internal class RecordingServer {
             val input = BufferedInputStream(it.getInputStream())
             val requestLine = readLine(input)
             var contentLength = 0
+            val headers=mutableMapOf<String,String>()
             while (true) {
                 val header = readLine(input)
                 if (header.isEmpty()) break
                 val parts = header.split(":", limit = 2)
+                if(parts.size==2) headers[parts[0].trim().lowercase()]=parts[1].trim()
                 if (parts[0].trim().equals("Content-Length", ignoreCase = true)) {
                     contentLength = parts.getOrElse(1) { "" }.trim().toIntOrNull() ?: 0
                 }
@@ -92,7 +94,7 @@ internal class RecordingServer {
             }
             val path = requestLine.split(" ").getOrElse(1) { "" }
             val body = runCatching { JSONObject(String(bodyBytes, 0, read)) }.getOrDefault(JSONObject())
-            requests.add(Request(path, body))
+            requests.add(Request(path, body, headers))
 
             val answer = JSONObject().put("user", responseUser)
             if (path.endsWith("/visit") || path.endsWith("/event")) {

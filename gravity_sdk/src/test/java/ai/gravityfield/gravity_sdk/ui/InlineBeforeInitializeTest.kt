@@ -167,6 +167,7 @@ class InlineBeforeInitializeTest {
         init { scope.launch { recomposer.runRecomposeAndApplyChanges() } }
 
         suspend fun pump() {
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
             clock.sendFrame(System.nanoTime())
             shadowOf(Looper.getMainLooper()).idle()
