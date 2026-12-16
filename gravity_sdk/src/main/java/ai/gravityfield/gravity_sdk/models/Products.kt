@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.models
 
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.network.parseResponseUnit
 
 data class Products(
     val strategyId: String,
@@ -13,7 +14,9 @@ data class Products(
     companion object {
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): Products {
-            var slots = (json["slots"] as? List<Map<String, Any?>>)?.map { Slot.fromJson(it) }
+            var slots = (json["slots"] as? List<*>)?.mapNotNull { slot ->
+                parseResponseUnit("product slot") { Slot.fromJson(slot as Map<String, Any?>) }
+            }
             if (GravitySDK.instance.productFilter != null) {
                 slots = slots?.filter(GravitySDK.instance.productFilter!!)
             }

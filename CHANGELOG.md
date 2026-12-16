@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep product rows visible when a response contains malformed product slots.
 - Try the next automatic campaign when the selected content is empty.
 - Skip stale automatic content and release delays when a request becomes invalid.
 - Abort stalled requests after five seconds and keep timed-out events queued.
