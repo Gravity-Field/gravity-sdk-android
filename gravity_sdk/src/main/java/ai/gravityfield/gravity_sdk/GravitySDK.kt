@@ -1462,7 +1462,7 @@ class GravitySDK private constructor(
                 val campaign = result.data.firstOrNull() ?: continue
                 val payload = campaign.payload.firstOrNull() ?: continue
                 val content = payload.contents.firstOrNull { it.step == null } ?: continue
-                if (content.variables?.elements.isNullOrEmpty()) return
+                if (content.variables?.elements.isNullOrEmpty()) continue
                 val budgetPausedAt = automaticPresentationClockMillis()
                 if (!awaitAutomaticPresentationDelay(delayMillis) { isEligible() }) return
                 // PREPARATION-014 checks age before preparation; ownership remains live afterwards.
