@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add tooltip campaigns attached to a screen element: `GravityAnchorView` and `GravityAnchorCompose`, plus `fetchAnchorContent`.
+- Tooltips follow the anchor while scrolling, hide with it, and close on a tap, Back, `autoDismissSeconds` or `dismissInApp`.
+- `lockPresentation` also applies to tooltips.
+- Add `DeliveryMethod.TOOLTIP`; host code with an exhaustive `when` over `DeliveryMethod` needs a new branch.
 - Absent user fields are no longer sent as null in requests.
 - Compatible pending content requests are combined into one /choose request and deduplicated; each caller still gets its own result.
 - Content requests already sent keep their user and session across a repeated initialize or identity change.

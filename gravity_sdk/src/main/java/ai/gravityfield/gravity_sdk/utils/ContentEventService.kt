@@ -36,11 +36,12 @@ internal class ContentEventService private constructor() {
         callbackTrackingEvent: Boolean = true,
         delayTime: Int = 0,
     ) {
+        val sdk = GravitySDK.instance
         if (callbackTrackingEvent) {
-            GravitySDK.instance.callbackTrackingEvent(ContentLoadEvent(content, campaign, delayTime))
+            sdk.callbackTrackingEvent(ContentLoadEvent(content, campaign, delayTime))
         }
         val onLoad = content.variables?.onLoad ?: return
-        trackEngagement(onLoad, content)
+        trackEngagement(onLoad, content, sdk.apiKey)
     }
 
     fun sendContentImpression(
@@ -48,11 +49,12 @@ internal class ContentEventService private constructor() {
         campaign: Campaign,
         callbackTrackingEvent: Boolean = true,
     ) {
+        val sdk = GravitySDK.instance
         if (callbackTrackingEvent) {
-            GravitySDK.instance.callbackTrackingEvent(ContentImpressionEvent(content, campaign))
+            sdk.callbackTrackingEvent(ContentImpressionEvent(content, campaign))
         }
         val onImpression = content.variables?.onImpression ?: return
-        trackEngagement(onImpression, content)
+        trackEngagement(onImpression, content, sdk.apiKey)
     }
 
     /** Modal openings call this once after a content frame, before any close destroys the UI. */
@@ -100,12 +102,13 @@ internal class ContentEventService private constructor() {
         campaign: Campaign,
         callbackTrackingEvent: Boolean = true,
     ) {
-        GravitySDK.instance.presentationGate.closed(content.contentId)
+        val sdk = GravitySDK.instance
+        sdk.presentationGate.closed(content.contentId)
         if (callbackTrackingEvent) {
-            GravitySDK.instance.callbackTrackingEvent(ContentCloseEvent(content, campaign))
+            sdk.callbackTrackingEvent(ContentCloseEvent(content, campaign))
         }
         val onClose = content.variables?.onClose ?: return
-        trackEngagement(onClose, content)
+        trackEngagement(onClose, content, sdk.apiKey)
     }
 
     /** Status or exception type only: exception text can carry URLs and response details. */
@@ -118,12 +121,13 @@ internal class ContentEventService private constructor() {
     private fun trackEngagement(
         contentAction: ContentActionModel,
         content: CampaignContent,
+        apiKey: String,
     ) {
         if (contentAction.action == Action.UNKNOWN) return
         content.events?.find { it.type == contentAction.action }?.let { event ->
             scope.launch {
                 try {
-                    GravityRepository.instance.trackEngagementEvent(event.urls)
+                    GravityRepository.instance.trackEngagementEvent(event.urls, apiKey)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {

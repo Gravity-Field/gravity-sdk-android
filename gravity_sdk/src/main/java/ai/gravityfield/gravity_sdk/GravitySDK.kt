@@ -23,6 +23,7 @@ import ai.gravityfield.gravity_sdk.models.RtRule
 import ai.gravityfield.gravity_sdk.models.ContentSettings
 import ai.gravityfield.gravity_sdk.models.ContentVisibleImpressionEngagement
 import ai.gravityfield.gravity_sdk.models.CopyEvent
+import ai.gravityfield.gravity_sdk.models.ContextType
 import ai.gravityfield.gravity_sdk.models.DeliveryMethod
 import ai.gravityfield.gravity_sdk.models.Event
 import ai.gravityfield.gravity_sdk.models.FollowDeeplinkEvent
@@ -56,6 +57,10 @@ import ai.gravityfield.gravity_sdk.network.GravityRepository
 import ai.gravityfield.gravity_sdk.ui.GravityBottomSheetContent
 import ai.gravityfield.gravity_sdk.ui.GravityFullScreenContent
 import ai.gravityfield.gravity_sdk.ui.GravityModalContent
+import ai.gravityfield.gravity_sdk.utils.hasRenderableTooltipElements
+import ai.gravityfield.gravity_sdk.ui.AnchorRegistration
+import ai.gravityfield.gravity_sdk.ui.AnchorRegistry
+import ai.gravityfield.gravity_sdk.ui.TooltipOverlay
 import ai.gravityfield.gravity_sdk.ui.SnackbarVisibilityDetector
 import ai.gravityfield.gravity_sdk.ui.GravitySnackbarContent1
 import ai.gravityfield.gravity_sdk.ui.GravitySnackbarContent2
@@ -268,6 +273,7 @@ class GravitySDK private constructor(
             Prefs.initialize(context)
             DeviceUtils.initialize(context)
             val chooseRepository = GravityRepository.instance
+            val replacingInstance = _instance != null
             chooseRepository.beginChooseInstanceReplacement()
             val previous = _instance
             val sdk: GravitySDK
@@ -303,6 +309,7 @@ class GravitySDK private constructor(
                 sdk.eventOutbox.onConfigurationChanged()
             }
             initializedInstances.value = sdk
+            if (replacingInstance) AnchorRegistry.instanceChanged()
         }
 
         /** No preparation configured passes the content through unchanged; otherwise delegates to it. */
@@ -569,8 +576,10 @@ class GravitySDK private constructor(
             ?: campaign.payload.firstOrNull()?.campaignId ?: content.contentId
         val originalIdentity = sessions.snapshot()
         return ModalImpressionSession {
-            if (content.deliveryMethod == DeliveryMethod.SNACK_BAR && !sessions.isCurrent(originalIdentity)) false
-            else contentEventService.sendModalVisibleImpression(this, content, campaign, originalUser, campaignId)
+            presentationGate.scoped {
+                if (content.deliveryMethod in listOf(DeliveryMethod.SNACK_BAR, DeliveryMethod.TOOLTIP) && !sessions.isCurrent(originalIdentity)) false
+                else contentEventService.sendModalVisibleImpression(this, content, campaign, originalUser, campaignId)
+            }
         }
     }
 
@@ -627,6 +636,7 @@ class GravitySDK private constructor(
 
     @Volatile
     private var isPresentationLocked = false
+    internal val presentationLocked get()=isPresentationLocked
     private var presentationLockListener: ((Boolean) -> Unit)? = null
 
     private val repository by lazy { GravityRepository.instance }
@@ -671,6 +681,7 @@ class GravitySDK private constructor(
     }
 
     private fun invalidateUserContent() {
+        mainScope.launch { AnchorRegistry.identityChanged() }
         repository.invalidateChoosePresentation()
         invalidateForms()
         presentationGate.reset()
@@ -766,6 +777,7 @@ class GravitySDK private constructor(
     fun lockPresentation() {
         requireInitialized()
         isPresentationLocked = true
+        repository.deferPendingAnchors()
         presentationRevision.invalidate()
         Logger.i(TAG, "Presentation lock called, presentation is now locked")
         presentationLockListener?.invoke(true)
@@ -774,6 +786,7 @@ class GravitySDK private constructor(
     fun unlockPresentation() {
         requireInitialized()
         isPresentationLocked = false
+        AnchorRegistry.presentationUnlocked()
         Logger.i(TAG, "Presentation unlock called, presentation is now unlocked")
         presentationLockListener?.invoke(false)
     }
@@ -783,6 +796,7 @@ class GravitySDK private constructor(
         activityContext: Context,
     ) {
         requireInitialized()
+        AnchorRegistry.screenChanged(pageContext.location)
         val (request, currentUser, revision) = automaticRequest(pageContext, true)
         ioScope.launch {
             try {
@@ -909,6 +923,422 @@ class GravitySDK private constructor(
         isFetchContentOnTrack && isHeadlessCurrent(request)
     }
 
+    internal suspend fun launchAnchor(registration: AnchorRegistration) {
+        if(isPresentationLocked) { registration.skippedByLock=true;return }
+        val activity = registration.view?.context?.let { findOwner<Activity>(it) } ?: return
+        val page=if(registration.deferredExplicit) registration.deferredPageContext else registration.pageContext
+        registration.deferredExplicit=false;registration.deferredPageContext=null
+        fetchAnchorContentOwned(WeakReference(activity), registration.selector, page, readyOwner = true, requester = registration)
+    }
+
+    /** Fetches a host-ready anchor using the shared /choose batcher. Locked requests wait for
+     * unlock and visibility; this call does not wait for that deferred request or dismissal. */
+    suspend fun fetchAnchorContent(activity: Activity, selector: String, pageContext: PageContext? = null) {
+        fetchAnchorContentOwned(WeakReference(activity), selector, pageContext)
+    }
+
+    private suspend fun fetchAnchorContentOwned(activity: WeakReference<Activity>, selector: String, pageContext: PageContext?, readyOwner: Boolean = false, requester:AnchorRegistration?=null) {
+        requireInitialized()
+        val token = withContext(Dispatchers.Main) { requester ?: AnchorRegistry.get(selector) }
+        if(token?.candidateOnly==true) return
+        suspend fun deferForUnlock() {
+            withContext(Dispatchers.Main) {
+                token?.let {
+                    it.ready=true;it.skippedByLock=true
+                    if(!readyOwner) { it.deferredExplicit=true;it.deferredPageContext=pageContext }
+                    AnchorRegistry.refresh(selector)
+                }
+            }
+        }
+        if(isPresentationLocked) { deferForUnlock();return }
+        var registrationVersion = token?.version
+        val screenRequest = presentationGate.passiveRequest()
+        var request = screenRequest
+        if (readyOwner && !withContext(Dispatchers.Main) {
+            if (token?.pending == true) false else { token?.pending = true; true }
+        }) return
+        var attemptedIdentity = sessions.snapshot()
+        var ownsTooltip=false
+        val anchorRequest=Any()
+        try {
+            while (true) {
+                val identity = sessions.snapshot()
+                attemptedIdentity = identity
+                if (!presentationGate.sameScreen(screenRequest)) return
+                if (!presentationGate.isCurrent(request)) request = presentationGate.passiveRequest()
+                fun relevant(active: Boolean = true): Boolean {
+                    val host = activity.get() ?: return false
+                    return GravitySDK.instance === this@GravitySDK && !headlessDisposed &&
+                        !host.isFinishing && !host.isDestroyed && (!active || presentationGate.sameScreen(screenRequest)) &&
+                        (token==null || !AnchorRegistry.contains(token) || token.current() && (!active || token.view?.isShown == true)) &&
+                        (!active || host !is LifecycleOwner || host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                }
+                if (!withContext(Dispatchers.Main) { relevant() }) return
+                registrationVersion = withContext(Dispatchers.Main) {
+                    AnchorRegistry.beginRequest(anchorRequest,token)
+                    if (readyOwner && token != null) {
+                        token.requestedIdentity = identity
+                        token.requestedSdk = WeakReference(this@GravitySDK)
+                    }
+                    token?.version
+                }
+                val context = pageContext
+                    ?: PageContext(ContextType.OTHER, emptyList(), "")
+                val config = SdkConfiguration.snapshot
+                val response = repository.chooseBySelector(selector, config.options, config.contentSettings, identity, context, presentation = true, anchor = true)
+                if (!withContext(Dispatchers.Main) { relevant() }) return
+                if (!sessions.isCurrent(identity)) {
+                    if(token!=null && !token.current()) return
+                    continue
+                }
+                if(isPresentationLocked) { deferForUnlock();return }
+                val campaign = response?.data?.firstOrNull() ?: return
+                val payload = campaign.payload.firstOrNull() ?: return
+                val root = payload.contents.firstOrNull { it.step == null } ?: return
+                if(root.deliveryMethod!=DeliveryMethod.TOOLTIP && token!=null && !token.current()) return
+                if (root.variables?.elements.isNullOrEmpty() || root.deliveryMethod in listOf(DeliveryMethod.INLINE,DeliveryMethod.UNKNOWN)) return
+                if (!withContext(Dispatchers.Main) { relevant() }) return
+                if (!sessions.isCurrent(identity)) {
+                    if(token!=null && !token.current()) return
+                    continue
+                }
+                withContext(deliveryDispatcher) { visibleImpressionStore.load() }
+                if (!withContext(Dispatchers.Main) { relevant() }) return
+                if (!sessions.isCurrent(identity)) {
+                    if(token!=null && !token.current()) return
+                    continue
+                }
+                request = presentationGate.passiveRequest()
+                val reservation = presentationGate.reserve(payload.campaignId, request)
+                if (reservation == null) {
+                    if (!sessions.isCurrent(identity)) {
+                        if(token!=null && !token.current()) return
+                        continue
+                    }
+                    return
+                }
+                var scheduled = false
+                try {
+                    if(root.deliveryMethod==DeliveryMethod.TOOLTIP) {
+                        scheduled=withContext(Dispatchers.Main) {
+                            if(isPresentationLocked || !relevant() || !sessions.isCurrent(identity)) false
+                            else presentationGate.present(reservation,payload.contents.map { it.contentId }) {
+                                val host=activity.get() ?: return@present false
+                                deliverTooltip(host,root,campaign,selector,token,context,reservation) {
+                                    GravitySDK.instance === this@GravitySDK && !headlessDisposed &&
+                                        sessions.isCurrent(identity) && presentationGate.retains(reservation)
+                                }.also { ownsTooltip=it }
+                            }
+                        }
+                        return
+                    }
+                    val prepared = resolvedContent(root,campaign,inAppPreparation)
+                    if (!sessions.isCurrent(identity)) {
+                        if(token!=null && !token.current()) return
+                        continue
+                    }
+                    if (prepared == null || prepared.deliveryMethod != root.deliveryMethod) return
+                    scheduled = withContext(Dispatchers.Main) {
+                        if (isPresentationLocked || !relevant() || !sessions.isCurrent(identity)) false
+                        else presentationGate.present(reservation,payload.contents.map { it.contentId } + prepared.contentId) {
+                            val host = activity.get() ?: return@present false
+                            showBackendContentWithContext(host,prepared,campaign,pageContext=context,originalContentId=root.contentId)
+                        }
+                    }
+                    if (!scheduled && !sessions.isCurrent(identity) && withContext(Dispatchers.Main) { relevant() }) continue
+                    return
+                } finally { if (!scheduled) presentationGate.cancel(reservation) }
+            }
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                AnchorRegistry.endRequest(anchorRequest)
+                if(readyOwner) {
+                    token?.pending = false
+                    if(isPresentationLocked) token?.skippedByLock=true
+                    token?.requested = sessions.isCurrent(attemptedIdentity) && token.version == registrationVersion
+                    token?.let { AnchorRegistry.requestFinished(it,ownsTooltip) }
+                    if (token != null && !token.requested && token.current() && presentationGate.sameScreen(screenRequest)) token.schedule()
+                }
+            }
+        }
+    }
+
+    private var currentTooltip: TooltipOverlay? = null
+    private var pendingTooltip: TooltipOverlay? = null
+    private data class QueuedTooltip(val activity:WeakReference<Activity>,var content:CampaignContent,val campaign:Campaign,
+        var token:AnchorRegistration?,val page:PageContext,val reservation:InAppPresentationGate.Reservation,val current:()->Boolean,
+        val selector:String=token?.selector.orEmpty(),var waiting:WaitingTooltip?=null,
+        val budget:ai.gravityfield.gravity_sdk.utils.TooltipPendingBudget=ai.gravityfield.gravity_sdk.utils.TooltipPendingBudget(),
+        val requester:AnchorRegistration?=token,var needsPreparation:Boolean=false,var canceled:Boolean=false)
+    private val tooltipQueue=java.util.ArrayDeque<QueuedTooltip>()
+    private var preparingTooltip:QueuedTooltip?=null
+    private val waitingTooltips=mutableSetOf<WaitingTooltip>()
+    private inner class WaitingTooltip(val entry:QueuedTooltip) {
+        private var active=true
+        private val handler=android.os.Handler(android.os.Looper.getMainLooper())
+        private val timeout=Runnable { drop(silent=true) }
+        private val presentation=InAppPresentation({ complete -> complete(drop(silent=false)) },{})
+        fun start() {
+            waitingTooltips+=this
+            presentationGate.queued(entry.reservation)
+            inAppPresentations.register(presentation,entry.content.contentId,entry.campaign.payload.firstOrNull()?.campaignId,isShowing={false})
+            AnchorRegistry.watchDelivery(this,entry.selector,::changed)
+            entry.budget.resume(android.os.SystemClock.elapsedRealtime())
+            handler.postDelayed(timeout,entry.budget.remaining(android.os.SystemClock.elapsedRealtime()))
+            changed()
+        }
+        private fun detach() {
+            entry.budget.pause(android.os.SystemClock.elapsedRealtime())
+            active=false
+            handler.removeCallbacks(timeout)
+            AnchorRegistry.stopWatchingDelivery(this)
+            waitingTooltips.remove(this)
+            inAppPresentations.remove(presentation,entry.content.contentId)
+        }
+        fun drop(silent:Boolean?=null):Boolean {
+            if(!active) return false
+            detach();tooltipQueue.remove(entry)
+            presentationGate.cancel(entry.reservation)
+            if(silent!=null) AnchorRegistry.ended(entry.selector,silent,bound=entry.requester ?: entry.token)
+            else entry.token?.let { AnchorRegistry.requestFinished(it,false) }
+            drainTooltipQueue()
+            return true
+        }
+        private fun changed() {
+            if(!active) return
+            val host=entry.activity.get()
+            if(!entry.current() || host==null || host.isDestroyed || host.isFinishing) { drop();return }
+            if(isPresentationLocked) {
+                entry.token?.skippedByLock=true
+                drop();return
+            }
+            if(entry.budget.remaining(android.os.SystemClock.elapsedRealtime())<=0) { drop(silent=true);return }
+            val anchor=entry.requester?.let(AnchorRegistry::bindingFor) ?: AnchorRegistry.get(entry.selector)?.takeIf { it.eligible() } ?: return
+            detach();entry.waiting=null;entry.token=anchor
+            AnchorRegistry.bound(anchor)
+            drainTooltipQueue()
+        }
+    }
+    private fun waitForAnchor(entry:QueuedTooltip,front:Boolean=false) {
+        val waiting=WaitingTooltip(entry);entry.waiting=waiting
+        if(front) tooltipQueue.addFirst(entry) else tooltipQueue.addLast(entry)
+        entry.requester?.let(AnchorRegistry::bound)
+        waiting.start()
+    }
+    private fun tooltipContentIds()=listOfNotNull(currentTooltip?.contentId,pendingTooltip?.contentId,preparingTooltip?.content?.contentId).toSet()+waitingTooltips.map { it.entry.content.contentId }
+    private fun deliverTooltip(activity:Activity,content:CampaignContent,campaign:Campaign,selector:String,
+        requester:AnchorRegistration?,page:PageContext,reservation:InAppPresentationGate.Reservation,current:()->Boolean):Boolean {
+        if(isPresentationLocked || inAppPresentations.containsScreenCoverExcept(tooltipContentIds())) return false
+        val bound=requester?.let(AnchorRegistry::bindingFor) ?: AnchorRegistry.get(selector)?.takeIf { it.eligible() }
+        val entry=QueuedTooltip(WeakReference(activity),content,campaign,requester,page,reservation,current,selector,needsPreparation=true)
+        if(bound!=null) {
+            entry.token=bound
+            AnchorRegistry.bound(bound)
+            presentationGate.queued(reservation)
+            tooltipQueue.addLast(entry)
+            drainTooltipQueue()
+        } else {
+            waitForAnchor(entry)
+        }
+        return true
+    }
+    private suspend fun prepareQueuedTooltip(entry:QueuedTooltip):Boolean {
+        val original=entry.content
+        val watchKey=Any()
+        val job=kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val handler=android.os.Handler(android.os.Looper.getMainLooper())
+        var accepted=false
+        lateinit var presentation:InAppPresentation
+        lateinit var timeout:Runnable
+        fun cancelPreparation(silent:Boolean?=null) {
+            if(entry.canceled) return
+            entry.canceled=true
+            handler.removeCallbacks(timeout)
+            if(silent!=null) AnchorRegistry.ended(entry.selector,silent,bound=entry.requester ?: entry.token)
+            inAppPresentations.remove(presentation,original.contentId)
+            presentationGate.cancel(entry.reservation)
+            if(preparingTooltip===entry) preparingTooltip=null
+            job?.cancel()
+            drainTooltipQueue()
+        }
+        timeout=object:Runnable {
+            override fun run() {
+                if(!entry.current()) { cancelPreparation();return }
+                val remaining=entry.budget.remaining(android.os.SystemClock.elapsedRealtime())
+                if(remaining<=0) cancelPreparation(silent=true) else handler.postDelayed(this,remaining)
+            }
+        }
+        presentation=InAppPresentation({ complete ->
+            val active=!entry.canceled
+            cancelPreparation(silent=false)
+            complete(active)
+        },{})
+        preparingTooltip=entry
+        inAppPresentations.register(presentation,original.contentId,entry.campaign.payload.firstOrNull()?.campaignId,isShowing={false})
+        AnchorRegistry.watchDelivery(watchKey,entry.selector) {
+            if(!entry.current()) {
+                cancelPreparation()
+            } else {
+                val now=android.os.SystemClock.elapsedRealtime()
+                handler.removeCallbacks(timeout)
+                if(AnchorRegistry.get(entry.selector)?.eligible()==true) entry.budget.pause(now) else {
+                    entry.budget.resume(now)
+                    handler.postDelayed(timeout,entry.budget.remaining(now))
+                }
+            }
+        }
+        try {
+            val prepared=resolvedContent(original,entry.campaign,inAppPreparation)
+            if(isPresentationLocked && entry.current()) entry.requester?.let {
+                it.ready=true;it.skippedByLock=true;it.deferredExplicit=true;it.deferredPageContext=entry.page
+            }
+            if(entry.canceled || isPresentationLocked || !entry.current() || prepared==null ||
+                prepared.deliveryMethod!=DeliveryMethod.TOOLTIP || !prepared.hasRenderableTooltipElements()) return false
+            if(entry.budget.remaining(android.os.SystemClock.elapsedRealtime())<=0) {
+                AnchorRegistry.ended(entry.selector,silent=true,bound=entry.requester ?: entry.token)
+                return false
+            }
+            entry.content=prepared
+            entry.needsPreparation=false
+            presentationGate.bind(original.contentId,prepared.contentId)
+            accepted=true
+            return true
+        } finally {
+            handler.removeCallbacks(timeout)
+            AnchorRegistry.stopWatchingDelivery(watchKey)
+            inAppPresentations.remove(presentation,original.contentId)
+            if(preparingTooltip===entry) preparingTooltip=null
+            if(!accepted) {
+                presentationGate.cancel(entry.reservation)
+                if(entry.current()) entry.token?.let { AnchorRegistry.requestFinished(it,false) }
+                drainTooltipQueue()
+            }
+        }
+    }
+    private fun drainTooltipQueue() {
+        mainScope.launch {
+            kotlinx.coroutines.yield()
+            if(preparingTooltip!=null) return@launch
+            if(inAppPresentations.containsScreenCoverExcept(tooltipContentIds())) return@launch
+            while(tooltipQueue.isNotEmpty()) {
+                val ready=tooltipQueue.firstOrNull { it.waiting==null } ?: return@launch
+                val active=pendingTooltip ?: currentTooltip
+                if(active!=null && active.selector!=ready.selector) return@launch
+                tooltipQueue.remove(ready)
+                val next=ready
+                val activity=next.activity.get()
+                if(activity==null || isPresentationLocked || !next.current()) {
+                    presentationGate.cancel(next.reservation)
+                    if(next.current()) next.token?.let { AnchorRegistry.requestFinished(it,false) }
+                    continue
+                }
+                var bound=next.requester?.let(AnchorRegistry::bindingFor) ?: AnchorRegistry.get(next.selector)?.takeIf { it.eligible() }
+                if(bound==null) { waitForAnchor(next,front=true);return@launch }
+                next.token=bound
+                if(next.needsPreparation) {
+                    if(!prepareQueuedTooltip(next)) continue
+                    bound=next.requester?.let(AnchorRegistry::bindingFor) ?: AnchorRegistry.get(next.selector)?.takeIf { it.eligible() }
+                    if(bound==null) { waitForAnchor(next,front=true);return@launch }
+                    next.token=bound
+                }
+                val host=bound.view?.context?.let { findOwner<Activity>(it) } ?: activity
+                if(showTooltip(host,next.content,next.campaign,bound,next.page,next.reservation,next.current,fromQueue=true,budget=next.budget,requester=next.requester)) {
+                    AnchorRegistry.bound(bound)
+                    break
+                }
+                presentationGate.cancel(next.reservation)
+                if(next.current()) AnchorRegistry.requestFinished(bound,false)
+            }
+        }
+    }
+    private fun showTooltip(activity: Activity, content: CampaignContent, campaign: Campaign,
+        token: AnchorRegistration, pageContext: PageContext, reservation: InAppPresentationGate.Reservation,
+        current: () -> Boolean,fromQueue:Boolean=false,
+        budget:ai.gravityfield.gravity_sdk.utils.TooltipPendingBudget=ai.gravityfield.gravity_sdk.utils.TooltipPendingBudget(),
+        requester:AnchorRegistration?=token): Boolean {
+        if(isPresentationLocked) return false
+        val active=pendingTooltip ?: currentTooltip
+        val tooltipIds=tooltipContentIds()
+        if (inAppPresentations.containsScreenCoverExcept(tooltipIds)) {
+            Logger.i(TAG, "In-app already open, skipped content ${content.contentId}")
+            return false
+        }
+        if(active!=null && active.selector!=token.selector || !fromQueue && active==null && tooltipQueue.isNotEmpty()) {
+            presentationGate.queued(reservation)
+            tooltipQueue.addLast(QueuedTooltip(WeakReference(activity),content,campaign,token,pageContext,reservation,current,budget=budget,requester=requester))
+            return true
+        }
+        pendingTooltip?.dismiss(true)
+        val originalIdentity = sessions.snapshot()
+        val opening = modalImpression(content,campaign)
+        opening.formPageContext = pageContext
+        opening.formOriginalContentId = content.contentId
+        var appeared = false
+        var reselecting=false
+        var presentation: InAppPresentation? = null
+        lateinit var overlay: TooltipOverlay
+        val appearance = ai.gravityfield.gravity_sdk.utils.TooltipAppearance(opening, {
+            contentEventService.sendContentImpression(content,campaign)
+        })
+        overlay = TooltipOverlay(token,content,campaign,current,
+            attached = {
+                presentationGate.scoped {
+                if (isPresentationLocked || !sessions.isCurrent(originalIdentity) || !current()) {
+                    if(isPresentationLocked) token.skippedByLock=true
+                    overlay.dismiss(true); return@scoped
+                }
+                currentTooltip?.takeUnless { it === overlay }?.dismiss(replacement=true)
+                if(pendingTooltip===overlay) pendingTooltip=null
+                currentTooltip = overlay
+                appeared = true
+                presentationGate.attached(content.contentId)
+                appearance.attach()
+                }
+            },
+            visible = { _ -> presentationGate.scoped { if (current()) appearance.sample(frameDrawn = true) } },
+            removed = { report ->
+                if (currentTooltip === overlay) currentTooltip = null
+                if (pendingTooltip === overlay) pendingTooltip = null
+                inAppPresentations.remove(presentation,content.contentId)
+                if (!reselecting && sessions.isCurrent(originalIdentity)) presentationGate.detached(content.contentId,reservation)
+                if(!reselecting && GravitySDK.instance===this@GravitySDK && !headlessDisposed && sessions.isCurrent(originalIdentity) &&
+                    currentTooltip?.selector!=token.selector && pendingTooltip?.selector!=token.selector &&
+                    preparingTooltip?.selector!=token.selector && tooltipQueue.none { it.selector==token.selector && it.current() }) {
+                    AnchorRegistry.requestFinished(token,false)
+                }
+                presentationGate.scoped {
+                    if (report && appeared && GravitySDK.instance === this@GravitySDK && !headlessDisposed && sessions.isCurrent(originalIdentity)) contentEventService.sendContentClosed(content,campaign)
+                }
+                drainTooltipQueue()
+            },
+            action = { model -> presentationGate.scoped {
+                if (current()) onClickHandler(model,content,campaign,activity,{ overlay.dismiss() },opening,
+                    replaceCallback = { overlay.dismiss(true) }, sourceIsCurrent = { !overlay.isClosing && current() })
+            } },
+            fontResId = uiSettings?.fontResId,
+            hostIsCovered = { !AnchorRegistry.isScreenCurrent(token) || token.hostDialogCoversAnchor() ||
+                inAppPresentations.containsScreenCoverExcept(tooltipContentIds()) },
+            beforeAttachmentLost = {
+                if(appeared || reselecting || !current()) false else {
+                    reselecting=true
+                    overlay.dismiss(true)
+                    waitForAnchor(QueuedTooltip(WeakReference(activity),content,campaign,token,pageContext,reservation,current,budget=budget,requester=requester),front=true)
+                    true
+                }
+            },
+
+        )
+        presentation = InAppPresentation({ complete -> complete(overlay.dismiss()) },{})
+        return overlay.mount().also { mounted ->
+            if (mounted) {
+                pendingTooltip=overlay
+                inAppPresentations.register(presentation, content.contentId,
+                    campaign.payload.firstOrNull()?.campaignId, isShowing = { overlay.isDisplaying })
+            }
+            else inAppPresentations.remove(presentation,content.contentId)
+        }
+    }
+
     suspend fun getContentBySelector(
         selector: String,
         pageContext: PageContext,
@@ -979,6 +1409,7 @@ class GravitySDK private constructor(
             headlessGeneration++
         }
         invalidateForms()
+        if (GravitySDK.instance === this) AnchorRegistry.dispose()
         presentationGate.reset()
         if (_instance === this) repository.invalidateChooseInstance()
         stopEventQueueRuntime()
@@ -1036,11 +1467,13 @@ class GravitySDK private constructor(
         pageContext: PageContext? = null,
         sourceForm: FormBinding? = null,
         sourceOpeningSequence: Long? = null,
+        sourceIsCurrent: (() -> Boolean)? = null,
+        afterShown: (() -> Unit)? = null,
     ): Boolean {
         val openingSequence = sourceOpeningSequence ?: inAppOpeningSequence
         fun canPresent() = GravitySDK.instance === this@GravitySDK &&
             presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked) &&
-            (sourceForm == null || sourceForm.owns && openingSequence == inAppOpeningSequence && !sourceForm.session.finished && sessions.isCurrent(sourceForm.identity))
+            (sourceForm == null || sourceForm.owns && openingSequence == inAppOpeningSequence && !sourceForm.session.finished && sessions.isCurrent(sourceForm.identity)) && sourceIsCurrent?.invoke() != false
         if (!withContext(Dispatchers.Main) { canPresent() }) return false
 
         val prepared = resolvedContent(content, campaign, inAppPreparation) ?: run {
@@ -1048,9 +1481,11 @@ class GravitySDK private constructor(
             return false
         }
 
+        if (sourceIsCurrent != null && prepared.deliveryMethod != content.deliveryMethod) return false
         return withContext(Dispatchers.Main) {
             if (!canPresent()) return@withContext false
-            if (reservation != null) {
+            presentationGate.bind(content.contentId, prepared.contentId)
+            val shown=if (reservation != null) {
                 if (activity.window?.decorView?.isShown != true) return@withContext false
                 presentationGate.present(reservation, contentIds) {
                     showBackendContentWithContext(activity, prepared, campaign, item, opening, pageContext, content.contentId)
@@ -1058,6 +1493,8 @@ class GravitySDK private constructor(
             } else {
                 showBackendContentWithContext(activity, prepared, campaign, item, opening, pageContext, content.contentId)
             }
+            if(shown) afterShown?.invoke()
+            shown
         }
     }
 
@@ -1142,6 +1579,7 @@ class GravitySDK private constructor(
             val presentation = registered?.get()
             inAppPresentations.remove(presentation, content.contentId)
             if (success && shouldReportClose && presentation?.replaced != true) contentEventService.sendContentClosed(content, campaign)
+            drainTooltipQueue()
         }
         registered = WeakReference(presentation)
         inAppPresentations.register(
@@ -1333,7 +1771,7 @@ class GravitySDK private constructor(
         events?.find { it.type == action }?.let { event ->
             ioScope.launch {
                 try {
-                    repository.trackEngagementEvent(event.urls)
+                    repository.trackEngagementEvent(event.urls, apiKey)
                 } catch (_: Throwable) {
                 }
             }
@@ -1462,7 +1900,7 @@ class GravitySDK private constructor(
                 if (content.templateSystemName == null || content.templateSystemName == TemplateSystemName.UNKNOWN || content.variables?.frameUI == null) return false
                 showSnackbar(host, content, campaign, impression)
             }
-            DeliveryMethod.INLINE, DeliveryMethod.UNKNOWN -> return false
+            DeliveryMethod.TOOLTIP, DeliveryMethod.INLINE, DeliveryMethod.UNKNOWN -> return false
         }
         return true
     }
@@ -1504,6 +1942,7 @@ class GravitySDK private constructor(
             onExternalRemoval = ::dismiss,
             opening = opening,
             form = form,
+            trackedContentId = content.contentId,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
@@ -1576,6 +2015,7 @@ class GravitySDK private constructor(
             onExternalRemoval = ::dismiss,
             opening = opening,
             form = form,
+            trackedContentId = content.contentId,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
@@ -1660,6 +2100,7 @@ class GravitySDK private constructor(
             onExternalRemoval = ::dismiss,
             opening = opening,
             form = form,
+            trackedContentId = content.contentId,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
@@ -1747,6 +2188,7 @@ class GravitySDK private constructor(
             handleBack = false,
             onExternalRemoval = { presentation.close() },
             opening = opening,
+            trackedContentId = content.contentId,
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background {}; presentation.close() },
         ) {
@@ -1825,6 +2267,7 @@ class GravitySDK private constructor(
         dismissCallback: (() -> Unit)? = null,
         opening: ModalImpressionSession? = null,
         replaceCallback: (() -> Unit)? = null,
+        sourceIsCurrent: (() -> Boolean)? = null,
     ) {
         val action = onClickModel.action
         val form = formBindings.lastOrNull { it.content === content && it.opening === opening && !it.removed }
@@ -1923,7 +2366,8 @@ class GravitySDK private constructor(
                 ioScope.launch {
                     var shown = false
                     try {
-                        shown = prepareAndShowBackendContent(activity, targetContent, campaign, revision, item, opening = opening, sourceForm = form, sourceOpeningSequence = openingSequence)
+                        shown = prepareAndShowBackendContent(activity, targetContent, campaign, revision, item, opening = opening, sourceForm = form, sourceOpeningSequence = openingSequence, sourceIsCurrent = sourceIsCurrent,
+                            afterShown = if(content.deliveryMethod==DeliveryMethod.TOOLTIP) replaceCallback else null)
                     } finally {
                         if(form != null) form.transferring = shown
                         if (opening != null) {
@@ -1982,11 +2426,14 @@ class GravitySDK private constructor(
         onExternalRemoval: () -> Unit = {},
         opening: ModalImpressionSession? = null,
         form: FormBinding? = null,
+        trackedContentId: String? = null,
         onAbandoned: () -> Unit = {},
         onBackground: () -> Unit = {},
         content: @Composable () -> Unit,
     ) {
         val fontResId = uiSettings?.fontResId
+        val ownerIdentity = sessions.snapshot()
+        var gateAttached = false
         // Per showing, not per Activity: a configuration recreation remounts the same presentation.
         val analytics = PresentationAnalytics()
         val handler = Handler(Looper.getMainLooper())
@@ -2010,6 +2457,8 @@ class GravitySDK private constructor(
             watcher = null
             host.recreating = false
             form?.let { it.removed = true; formBindings.remove(it) }
+            if (gateAttached && sessions.isCurrent(ownerIdentity)) trackedContentId?.let { presentationGate.detached(it) }
+            gateAttached = false
             opening?.detach(onAbandoned)
         }
         // The old Activity has no recreated successor: that is a permanent host removal.
@@ -2064,7 +2513,13 @@ class GravitySDK private constructor(
                 owner?.lifecycle?.addObserver(observer)
                 view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     private var detached = false
-                    override fun onViewAttachedToWindow(v: View) { removalState.generation++ }
+                    override fun onViewAttachedToWindow(v: View) {
+                        removalState.generation++
+                        if (!gateAttached && trackedContentId != null && sessions.isCurrent(ownerIdentity)) {
+                            presentationGate.attached(trackedContentId)
+                            gateAttached = true
+                        }
+                    }
                     override fun onViewDetachedFromWindow(v: View) {
                         removalState.generation++
                         // A host may reparent the overlay in this UI turn. Close only

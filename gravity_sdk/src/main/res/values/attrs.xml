@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <attr name="selector" format="string" />
     <attr name="color" format="color|reference" />
     <attr name="cornerRadius" format="dimension" />
     <attr name="cornerRadiusTopStart" format="dimension" />
@@ -8,8 +9,12 @@
     <attr name="cornerRadiusBottomEnd" format="dimension" />
     <attr name="loaderLayout" format="reference" />
 
+    <declare-styleable name="GravityAnchorView">
+        <attr name="selector" />
+    </declare-styleable>
+
     <declare-styleable name="GravityInlineView">
-        <attr name="selector" format="string" />
+        <attr name="selector" />
         <attr name="color" />
         <attr name="cornerRadius" />
         <attr name="cornerRadiusTopStart" />

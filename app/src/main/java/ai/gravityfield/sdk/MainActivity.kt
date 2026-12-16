@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
                         Text("Set gravity.demo.apiKey and gravity.demo.section in local.properties to start the demo.")
                         Button(onClick={ startActivity(Intent(this@MainActivity,FormsDemoActivity::class.java)) }) { Text("SDK forms with local server") }
                         Button(onClick={ startActivity(Intent(this@MainActivity,FormsDemoActivity::class.java).putExtra("viewHost",true)) }) { Text("SDK forms in View host") }
+                        Button(onClick = { startActivity(Intent(this@MainActivity, TooltipAnchorsActivity::class.java)) }) { Text("Tooltip & anchors") }
                     }
                 }
             }
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
                                 .align(Alignment.Center)
                         ) {
                             val context = LocalContext.current
+                            ShowContentButton(onClick = { context.startActivity(Intent(context, TooltipAnchorsActivity::class.java)) }) { Text("Tooltip & anchors") }
                             ShowContentButton(
                                 onClick = {
                                     GravitySDK.instance.trackView(

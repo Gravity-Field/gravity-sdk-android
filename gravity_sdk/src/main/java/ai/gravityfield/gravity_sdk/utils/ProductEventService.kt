@@ -30,12 +30,13 @@ internal class ProductEventService private constructor() {
         campaign: Campaign,
         callbackTrackingEvent: Boolean = true,
     ) {
+        val sdk = GravitySDK.instance
         if (callbackTrackingEvent) {
-            GravitySDK.instance.callbackTrackingEvent(
+            sdk.callbackTrackingEvent(
                 ProductClickEvent(slot, content, campaign)
             )
         }
-        trackEngagement(ProductAction.CLICK, slot)
+        trackEngagement(ProductAction.CLICK, slot, sdk.apiKey)
     }
 
     fun sendProductVisibleImpression(
@@ -44,22 +45,24 @@ internal class ProductEventService private constructor() {
         campaign: Campaign,
         callbackTrackingEvent: Boolean = true,
     ) {
+        val sdk = GravitySDK.instance
         if (callbackTrackingEvent) {
-            GravitySDK.instance.callbackTrackingEvent(
+            sdk.callbackTrackingEvent(
                 ProductImpressionEvent(slot, content, campaign)
             )
         }
-        trackEngagement(ProductAction.VISIBLE_IMPRESSION, slot)
+        trackEngagement(ProductAction.VISIBLE_IMPRESSION, slot, sdk.apiKey)
     }
 
     private fun trackEngagement(
         action: ProductAction,
         slot: Slot,
+        apiKey: String,
     ) {
         slot.events?.find { it.type == action }?.let { event ->
             scope.launch {
                 try {
-                    GravityRepository.instance.trackEngagementEvent(event.urls)
+                    GravityRepository.instance.trackEngagementEvent(event.urls, apiKey)
                 } catch (_: Throwable) {
                 }
             }

@@ -6,7 +6,8 @@ enum class DeliveryMethod {
     BOTTOM_SHEET,
     FULL_SCREEN,
     INLINE,
-    UNKNOWN;
+    UNKNOWN,
+    TOOLTIP;
 
     companion object {
         fun fromString(value: String?): DeliveryMethod {
@@ -15,6 +16,7 @@ enum class DeliveryMethod {
                 "modal" -> MODAL
                 "bottomSheet", "bottom-sheet", "BOTTOM_SHEET", "bottom_sheet" -> BOTTOM_SHEET
                 "fullscreen", "full_screen" -> FULL_SCREEN
+                "tooltip" -> TOOLTIP
                 "inline" -> INLINE
                 else -> UNKNOWN
             }

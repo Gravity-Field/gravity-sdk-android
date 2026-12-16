@@ -31,6 +31,8 @@ data class Variables(
         this.raw = raw
     }
 
+    internal val tooltipSettings: TooltipSettings get() = TooltipSettings.fromJson(raw)
+
     /** Reads an arbitrary `variables` key, e.g. `variables["my-param"]`. */
     operator fun get(key: String): Any? = raw[key]
 
@@ -55,8 +57,19 @@ data class Variables(
             // Legacy hooks use the cleaned shape; form subtrees retain explicit nulls.
             // A null form option is malformed and must not become an absent/default option.
             val typed = cleanLegacyValues(json) as Map<String, Any?>
+            fun frame(): FrameUI? {
+                val raw = typed["frameUI"] ?: return null
+                val tooltip = json.containsKey("tooltipConfig") || json.containsKey("positioning") ||
+                    (json["frameUI"] as? Map<*, *>)?.containsKey("arrow") == true
+                if (!tooltip) return FrameUI.fromJson(raw as Map<String, Any?>)
+                return try { FrameUI.fromJson(raw as Map<String, Any?>) }
+                catch (_: Exception) {
+                    ai.gravityfield.gravity_sdk.utils.Logger.w("Tooltip", "Invalid tooltip frameUI ignored")
+                    null
+                }
+            }
             return Variables(
-                frameUI = if (typed["frameUI"] != null) FrameUI.fromJson(typed["frameUI"] as Map<String, Any?>) else null,
+                frameUI = frame(),
                 elements = (typed["elements"] as? List<Map<String, Any?>>)?.map { Element.fromJson(it) },
                 onLoad = if (typed["onLoad"] != null) ContentActionModel.fromJson(typed["onLoad"] as Map<String, Any?>) else null,
                 onImpression = if (typed["onImpression"] != null) ContentActionModel.fromJson(typed["onImpression"] as Map<String, Any?>) else null,

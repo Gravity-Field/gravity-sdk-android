@@ -1,0 +1,57 @@
+{
+  "tooltipConfig": {
+    "position": "bottom",
+    "dismissOnTapOutside": true,
+    "showBackdrop": false,
+    "maxWidth": 280
+  },
+  "frameUI": {
+    "container": {
+      "style": {
+        "backgroundColor": "#333333",
+        "cornerRadius": 8,
+        "outlineColor": "#ffffff",
+        "padding": {
+          "left": 12,
+          "right": 12,
+          "top": 12,
+          "bottom": 12
+        }
+      }
+    },
+    "arrow": {
+      "width": 16,
+      "height": 8
+    }
+  },
+  "elements": [
+    {
+      "type": "text",
+      "text": "Local tooltip",
+      "style": {
+        "textColor": "#ffffff",
+        "fontSize": 18
+      }
+    },
+    {
+      "type": "text",
+      "text": "This is SDK content from the bundled offline campaign. The arrow follows the host target. ",
+      "style": {
+        "textColor": "#ffffff"
+      }
+    },
+    {
+      "type": "button",
+      "text": "Close tooltip",
+      "onClick": {
+        "action": "close",
+        "closeOnClick": false
+      },
+      "style": {
+        "textStyle": {
+          "color": "#FFFFFF"
+        }
+      }
+    }
+  ]
+}

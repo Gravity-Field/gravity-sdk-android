@@ -23,12 +23,17 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** Test-only replacement of existing private dependencies; SDK entrypoints remain under test. */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class ChooseSdkHarness : AutoCloseable {
+internal class ChooseSdkHarness(activityClass:Class<out ComponentActivity> = ComponentActivity::class.java) : AutoCloseable {
     val clock = TestCoroutineScheduler()
     val dispatcher = StandardTestDispatcher(clock)
     val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+    val activity = Robolectric.buildActivity(activityClass).setup().visible().apply {
+        // A preceding explicit-frame scene may leave the shared Choreographer paused.
+        // Finish the new host's first layout before asking Robolectric to focus it.
+        shadowOf(Looper.getMainLooper()).idleFor(1,java.util.concurrent.TimeUnit.MILLISECONDS)
+    }.windowFocusChanged(true)
     val callbacks = CopyOnWriteArrayList<TrackingEvent>()
+    var onTracking: ((TrackingEvent) -> Unit)? = null
     val prepared = CopyOnWriteArrayList<String>()
     val requests = CopyOnWriteArrayList<Pair<String, JSONObject>>()
     var responseGate: CompletableDeferred<Unit>? = null
@@ -61,7 +66,7 @@ internal class ChooseSdkHarness : AutoCloseable {
     }
     init {
         SdkConfiguration.update { it.copy(errorReportingEnabled = false) }
-        GravitySDK.initialize(activity.get(), "key", "sdk-review-${java.util.UUID.randomUUID()}", { callbacks += it },
+        GravitySDK.initialize(activity.get(), "key", "sdk-review-${java.util.UUID.randomUUID()}", { callbacks += it; onTracking?.invoke(it) },
             inAppPreparation = InAppPreparation { content, _ -> prepared += content.contentId; null })
         sdk = GravitySDK.instance
         sdk.setUser("custom", "session")

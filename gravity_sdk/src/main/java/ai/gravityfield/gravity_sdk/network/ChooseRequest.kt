@@ -20,6 +20,7 @@ internal data class ChooseRequest(
     val apiKey: String,
     val device: JsonElement,
     val presentation: Boolean,
+    val anchor: Boolean = false,
 ) {
     val groupKey: Any get() = listOf(configuration, section, apiKey, context, options, user, identity.customUser != null)
     val dedupKey: Any get() = listOf(groupKey, identifier, item, identity.generation)

@@ -40,6 +40,9 @@ internal class InAppPresentationRegistry {
     fun containsCampaign(campaignId: String) = entries.values.any { it.campaignId == campaignId && it.get() != null && it.isShowing() }
     /** A modal, fullscreen or bottom sheet is open; snackbars do not cover the screen. */
     fun containsScreenCover() = entries.values.any { it.coversScreen && it.get() != null && it.isShowing() }
+    fun containsScreenCoverExcept(contentIds:Set<String>) = entries.any { (id,entry) ->
+        id !in contentIds && entry.coversScreen && entry.get()!=null && entry.isShowing()
+    }
     /** Any SDK in-app, including a snackbar, is open. */
     fun containsAny() = entries.values.any { it.get() != null && it.isShowing() }
     fun register(

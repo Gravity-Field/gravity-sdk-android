@@ -249,11 +249,13 @@ internal class GravityRepository(
     private val replacingChooseInstance: Boolean get() = chooseReplacements.get() != 0
     private val chooseBatcher = RequestBatcher<ChooseRequest, ContentResponse?>(
         chooseScope, { it.dedupKey }, { it.groupKey },
-        isValid = { !replacingChooseInstance && it.configuration == chooseConfiguration.get() && (!it.presentation || sessions.isCurrent(it.identity)) },
+        isValid = { !replacingChooseInstance && it.configuration == chooseConfiguration.get() &&
+            (!it.presentation || sessions.isCurrent(it.identity)) && (!it.anchor || !GravitySDK.instance.presentationLocked) },
         execute = ::executeChooseGroup,
     )
 
     internal fun invalidateChoosePresentation() = chooseBatcher.invalidate { it.presentation }
+    internal fun deferPendingAnchors() = chooseBatcher.invalidate(includeInFlight = false) { it.anchor }
 
     /** Session gates can resume inline; keep choose admission closed until the new SDK is published. */
     internal fun beginChooseInstanceReplacement() {
@@ -276,8 +278,8 @@ internal class GravityRepository(
     suspend fun chooseBySelector(
         selector: String, options: Options, contentSettings: ContentSettings,
         identity: SessionManager.Request = sessions.snapshot(), pageContext: PageContext,
-        rules: List<RtRule>? = null, presentation: Boolean = false,
-    ): ContentResponse? = chooseBatched(ChooseIdentifier("selector", selector), options, contentSettings, identity, pageContext, rules, presentation)
+        rules: List<RtRule>? = null, presentation: Boolean = false, anchor: Boolean = false,
+    ): ContentResponse? = chooseBatched(ChooseIdentifier("selector", selector), options, contentSettings, identity, pageContext, rules, presentation, anchor)
 
     suspend fun chooseByCampaignId(
         campaignId: String, options: Options, contentSettings: ContentSettings,
@@ -287,7 +289,7 @@ internal class GravityRepository(
 
     private suspend fun chooseBatched(
         identifier: ChooseIdentifier, options: Options, contentSettings: ContentSettings,
-        identity: SessionManager.Request, pageContext: PageContext, rules: List<RtRule>?, presentation: Boolean,
+        identity: SessionManager.Request, pageContext: PageContext, rules: List<RtRule>?, presentation: Boolean, anchor: Boolean = false,
     ): ContentResponse? {
         return try {
             val configuration = chooseConfiguration.get()
@@ -302,7 +304,7 @@ internal class GravityRepository(
                 json.encodeToJsonElement(mixPageContextAttributes(pageContext)),
                 json.encodeToJsonElement(options),
                 json.encodeToJsonElement(frozenIdentity.customUser ?: frozenIdentity.knownUser),
-                frozenIdentity, configuration, section(), apiKey(), json.encodeToJsonElement(device()), presentation)
+                frozenIdentity, configuration, section(), apiKey(), json.encodeToJsonElement(device()), presentation, anchor)
             if (replacingChooseInstance || configuration != chooseConfiguration.get() || (presentation && !sessions.isCurrent(identity))) return null
             chooseBatcher.schedule(request)
         } catch (error: CancellationException) { throw error }

@@ -9,7 +9,6 @@ import kotlinx.serialization.json.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Assume.assumeFalse
 import org.junit.Test
 import org.junit.Before
 import org.junit.After
@@ -43,8 +42,10 @@ class ChooseContractFixtureTest(private val id: String, private val vector: JSON
 
     @Test fun contractVector() = runTest {
         assertKnownOutcomes()
-        // Anchor refetch/host registration is implemented and exercised on feature/tooltip-anchors.
-        assumeFalse("CHOOSE-047 requires the next anchor feature", id == "CHOOSE-047")
+        if (id == "CHOOSE-047") {
+            ai.gravityfield.gravity_sdk.AnchorFetchContractTest().choose047ResetDuringPendingAnchorBatchPostsOnlyFreshIdentity()
+            return@runTest
+        }
         when (id) {
             "CHOOSE-026" -> countMismatch()
             "CHOOSE-028" -> invalidNativeContextCannotBorrowValidSuccess()
