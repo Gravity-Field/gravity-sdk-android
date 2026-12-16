@@ -83,6 +83,8 @@ import ai.gravityfield.gravity_sdk.utils.InAppPresentationRegistry
 import ai.gravityfield.gravity_sdk.utils.LogLevel
 import ai.gravityfield.gravity_sdk.utils.SdkConfiguration
 import ai.gravityfield.gravity_sdk.utils.SdkConfigurationSnapshot
+import ai.gravityfield.gravity_sdk.utils.awaitAutomaticPresentationDelay
+import ai.gravityfield.gravity_sdk.utils.isAutomaticContentFresh
 import ai.gravityfield.gravity_sdk.utils.Logger
 import ai.gravityfield.gravity_sdk.utils.ModalImpressionSession
 import ai.gravityfield.gravity_sdk.utils.PresentationRevision
@@ -622,14 +624,24 @@ class GravitySDK private constructor(
         get() = synchronized(trackingSettingsLock) { fetchContentOnTrack }
         set(value) { synchronized(trackingSettingsLock) { fetchContentOnTrack = value } }
 
-    /** NoShow response age limit in milliseconds; process-wide. Negative values clamp to zero. */
+    /** Response age limit for NoShow and automatic content; negative values clamp to zero. */
     var staleContentTimeoutMillis: Long
         get() = synchronized(trackingSettingsLock) { contentTimeoutMillis }
         set(value) { synchronized(trackingSettingsLock) { contentTimeoutMillis = value.coerceAtLeast(0L) } }
 
+    internal var automaticPresentationClockMillis: () -> Long = { System.nanoTime() / 1_000_000 }
+
+    private data class AutomaticRequest(
+        val gate: InAppPresentationGate.Request,
+        val user: SessionManager.Request,
+        val revision: Long,
+        val startedAtMillis: Long,
+    )
+
     private fun automaticRequest(pageContext: PageContext, newScreen: Boolean) = presentationGate.scoped {
         if (newScreen) presentationRevision.invalidate()
-        Triple(presentationGate.beginRequest(pageContext.location, newScreen), sessions.snapshot(), presentationRevision.current)
+        val request = presentationGate.beginRequest(pageContext.location, newScreen)
+        AutomaticRequest(request, sessions.snapshot(), presentationRevision.current, automaticPresentationClockMillis())
     }
     internal val proxyUrl: String? get() = SdkConfiguration.snapshot.proxyUrl
     internal var notificationPermissionStatus = NotificationPermissionStatus.UNKNOWN
@@ -797,12 +809,12 @@ class GravitySDK private constructor(
     ) {
         requireInitialized()
         AnchorRegistry.screenChanged(pageContext.location)
-        val (request, currentUser, revision) = automaticRequest(pageContext, true)
+        val (request, currentUser, revision, startedAtMillis) = automaticRequest(pageContext, true)
         ioScope.launch {
             try {
                 val campaignIdsResponse =
                     repository.visit(pageContext, SdkConfiguration.snapshot.options, currentUser) ?: return@launch
-                handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision)
+                handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision, startedAtMillis)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -820,12 +832,12 @@ class GravitySDK private constructor(
         // The event happened now; events without their own eventTime are sent with it
         val eventDelivery = repository.prepareEventDelivery()
         val raisedAt = Date()
-        val (request, currentUser, revision) = automaticRequest(pageContext, false)
+        val (request, currentUser, revision, startedAtMillis) = automaticRequest(pageContext, false)
         ioScope.launch(EventDeliveryContext(eventDelivery)) {
             try {
                 val campaignIdsResponse =
                     repository.event(events, raisedAt, pageContext, SdkConfiguration.snapshot.options, currentUser) ?: return@launch
-                handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision)
+                handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision, startedAtMillis)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1427,14 +1439,22 @@ class GravitySDK private constructor(
         request: InAppPresentationGate.Request,
         currentUser: SessionManager.Request,
         revision: Long,
+        startedAtMillis: Long,
     ) {
-        if (!presentationGate.isCurrent(request)) return
+        fun isEligible(): Boolean = presentationGate.scoped {
+            GravitySDK.instance === this@GravitySDK &&
+                presentationGate.isCurrent(request) && sessions.isCurrent(currentUser) &&
+                presentationRevision.canPresent(revision, active = true, locked = isPresentationLocked)
+        }
+        var freshnessStartedAt = startedAtMillis
+        if (!isEligible() || !isAutomaticContentFresh(startedAtMillis, automaticPresentationClockMillis(), staleContentTimeoutMillis, 0)) return
         // Await restore off main rather than skip the first campaign response during startup.
         withContext(deliveryDispatcher) { visibleImpressionStore.load() }
         val activity = findOwner<Activity>(activityContext) ?: return
         val sortedByPriority = response.campaigns.sortedByDescending { it.priority ?: 0 }
         for (campaignId in sortedByPriority) {
-            if (!presentationGate.isCurrent(request)) return
+            val delayMillis = (campaignId.delayTime?.toLong() ?: 0L).coerceAtLeast(0L)
+            if (!isEligible()) return
             val reservation = presentationGate.reserve(campaignId.campaignId, request) ?: continue
             var shown = false
             try {
@@ -1443,11 +1463,19 @@ class GravitySDK private constructor(
                 val payload = campaign.payload.firstOrNull() ?: continue
                 val content = payload.contents.firstOrNull { it.step == null } ?: continue
                 if (content.variables?.elements.isNullOrEmpty()) return
-                campaignId.delayTime?.let { delay(it.toLong()) }
+                val budgetPausedAt = automaticPresentationClockMillis()
+                if (!awaitAutomaticPresentationDelay(delayMillis) { isEligible() }) return
+                // PREPARATION-014 checks age before preparation; ownership remains live afterwards.
+                if (!isAutomaticContentFresh(freshnessStartedAt, automaticPresentationClockMillis(), staleContentTimeoutMillis, delayMillis)) return
                 shown = prepareAndShowBackendContent(
                     activity, content, campaign, revision,
                     reservation = reservation, contentIds = payload.contents.map { it.contentId }, pageContext = pageContext,
+                    isEligible = { isEligible() },
                 )
+                // A rejected candidate's wait must not age the following candidate's fetch.
+                val presentationWait = (automaticPresentationClockMillis() - budgetPausedAt).coerceAtLeast(0L)
+                freshnessStartedAt = if (freshnessStartedAt > Long.MAX_VALUE - presentationWait) Long.MAX_VALUE
+                    else freshnessStartedAt + presentationWait
                 if (shown) return
             } finally {
                 if (!shown) presentationGate.cancel(reservation)
@@ -1469,9 +1497,10 @@ class GravitySDK private constructor(
         sourceOpeningSequence: Long? = null,
         sourceIsCurrent: (() -> Boolean)? = null,
         afterShown: (() -> Unit)? = null,
+        isEligible: () -> Boolean = { true },
     ): Boolean {
         val openingSequence = sourceOpeningSequence ?: inAppOpeningSequence
-        fun canPresent() = GravitySDK.instance === this@GravitySDK &&
+        fun canPresent() = isEligible() && GravitySDK.instance === this@GravitySDK &&
             presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked) &&
             (sourceForm == null || sourceForm.owns && openingSequence == inAppOpeningSequence && !sourceForm.session.finished && sessions.isCurrent(sourceForm.identity)) && sourceIsCurrent?.invoke() != false
         if (!withContext(Dispatchers.Main) { canPresent() }) return false

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Skip stale automatic content and release delays when a request becomes invalid.
 - Abort stalled requests after five seconds and keep timed-out events queued.
 - SDK requests now use OkHttp 4 instead of `HttpURLConnection`; global `HttpsURLConnection` SSL and hostname settings no longer apply to them.
 - Keep valid content when a response contains malformed entries.
