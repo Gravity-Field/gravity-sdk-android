@@ -20,10 +20,10 @@ data class CampaignIdsResponse(
         fun fromJson(json: Map<String, Any?>): CampaignIdsResponse {
             return CampaignIdsResponse(
                 user = if (json["user"] != null) User.fromJson(json["user"] as Map<String, Any?>) else null,
-                campaigns = (json["campaigns"] as? List<Map<String, Any?>>)?.map {
-                    CampaignId.fromJson(
-                        it
-                    )
+                campaigns = (json["campaigns"] as? List<*>)?.mapNotNull { entry ->
+                    parseResponseUnit("campaign") {
+                        CampaignId.fromJson(entry as Map<String, Any?>)
+                    }
                 } ?: emptyList()
             )
         }

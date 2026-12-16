@@ -1,5 +1,7 @@
 package ai.gravityfield.gravity_sdk.models
 
+import ai.gravityfield.gravity_sdk.network.parseResponseUnit
+
 data class CampaignVariation(
     val campaignId: String,
     val experienceId: String,
@@ -15,10 +17,10 @@ data class CampaignVariation(
                 experienceId = json["experienceId"] as String,
                 variationId = json["variationId"] as String,
                 decisionId = json["decisionId"] as String,
-                contents = (json["contents"] as List<Map<String, Any?>>).map {
-                    CampaignContent.fromJson(
-                        it
-                    )
+                contents = (json["contents"] as List<*>).mapNotNull { content ->
+                    parseResponseUnit("content") {
+                        CampaignContent.fromJson(content as Map<String, Any?>)
+                    }
                 }
             )
         }

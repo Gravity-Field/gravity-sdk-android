@@ -12,8 +12,12 @@ data class ContentResponse(
         fun fromJson(json: Map<String, Any?>): ContentResponse {
             return ContentResponse(
                 user = if (json["user"] != null) User.fromJson(json["user"] as Map<String, Any?>) else null,
-                data = (json["data"] as? List<Map<String, Any?>>)?.map { Campaign.fromJson(it) }
-                    ?: emptyList()
+                data = when (val data = json["data"]) {
+                    null -> emptyList()
+                    else -> (data as List<*>).mapNotNull { campaign ->
+                        parseResponseUnit("campaign") { Campaign.fromJson(campaign as Map<String, Any?>) }
+                    }
+                }
             )
         }
     }
@@ -28,8 +32,10 @@ data class Campaign(
         fun fromJson(json: Map<String, Any?>): Campaign {
             return Campaign(
                 selector = json["selector"] as? String,
-                payload = (json["payload"] as List<Map<String, Any?>>).map {
-                    CampaignVariation.fromJson(it)
+                payload = (json["payload"] as List<*>).mapNotNull { variation ->
+                    parseResponseUnit("variation") {
+                        CampaignVariation.fromJson(variation as Map<String, Any?>)
+                    }
                 }
             )
         }

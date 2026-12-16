@@ -163,8 +163,8 @@ class EventResponseTolerantTest {
         newLaunchForReports(sessions)
         val repo = repository(sessions)
         val queue = queue(repo, sessions, MemoryEventQueueStore(listOf(anonymousEntry(sessions))))
-        // Valid JSON whose campaigns cannot be read: the uid in it must not be adopted.
-        eventAnswer = """{"user":{"uid":"leaked-uid","ses":"leaked-ses"},"campaigns":[1]}"""
+        // A wrong user-envelope shape is unreadable; this is not an isolated bad campaign.
+        eventAnswer = """{"user":[{"uid":"leaked-uid","ses":"leaked-ses"}],"campaigns":[]}"""
         queue.flush()
         assertEquals(0, queue.pendingCount())
         assertNull(sessions.getUserId())
@@ -180,7 +180,7 @@ class EventResponseTolerantTest {
         newLaunchForReports(sessions)
         val repo = repository(sessions)
         val queue = queue(repo, sessions, MemoryEventQueueStore())
-        eventAnswer = """{"user":{"uid":"leaked-uid","ses":"leaked-ses"},"campaigns":[1]}"""
+        eventAnswer = """{"user":[{"uid":"leaked-uid","ses":"leaked-ses"}],"campaigns":[]}"""
         assertNull(event(repo, sessions, queue, "o"))
         assertEquals(0, queue.pendingCount())
         assertNull(sessions.getUserId())
@@ -189,6 +189,36 @@ class EventResponseTolerantTest {
         val sent = awaitReports(1)
         assertUnreadableWarning(sent)
         assertFalse(sent.single().toString().contains("leaked"))
+    }
+
+    @Test fun onlineMalformedCampaignEntriesKeepValidIdentityAndCampaigns() = runBlocking {
+        val sessions = SessionManager(Users())
+        newLaunchForReports(sessions)
+        val repo = repository(sessions)
+        val queue = queue(repo, sessions, MemoryEventQueueStore())
+        eventAnswer = """{"user":{"uid":"kept-uid","ses":"kept-ses"},"campaigns":[1,{"campaignId":"kept"}]}"""
+        val answer = event(repo, sessions, queue, "o")
+        assertEquals(listOf("kept"), answer?.campaigns?.map { it.campaignId })
+        assertEquals("kept-uid", sessions.getUserId())
+        assertEquals(0, queue.pendingCount())
+        queue.flush()
+        assertEquals(1, hits("/event"))
+        assertEquals(emptyList<JSONObject>(), awaitReports(0))
+    }
+
+    @Test fun deferredMalformedCampaignEntriesKeepValidIdentityWithoutResending() = runBlocking {
+        val sessions = SessionManager(Users())
+        newLaunchForReports(sessions)
+        val repo = repository(sessions)
+        val queue = queue(repo, sessions, MemoryEventQueueStore(listOf(anonymousEntry(sessions))))
+        eventAnswer = """{"user":{"uid":"kept-uid","ses":"kept-ses"},"campaigns":[1,{"campaignId":"kept"}]}"""
+        queue.flush()
+        assertEquals("kept-uid", sessions.getUserId())
+        assertEquals(0, queue.pendingCount())
+        queue.flush()
+        assertEquals(1, hits("/event"))
+        assertEquals(emptyList<JSONObject>(), awaitReports(0))
+        assertNotNull(withTimeout(5_000) { repo.visit(page, Options(), sessions.snapshot()) })
     }
 
     @Test fun twoXxWithoutJsonContentTypeIsParsed() = runBlocking {

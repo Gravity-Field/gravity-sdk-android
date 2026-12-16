@@ -1441,7 +1441,7 @@ class GravitySDK private constructor(
                 val result = getContentByCampaignId(campaignId.campaignId, pageContext, currentUser, presentation = true) ?: continue
                 val campaign = result.data.firstOrNull() ?: continue
                 val payload = campaign.payload.firstOrNull() ?: continue
-                val content = payload.contents.sortedBy { it.step }.firstOrNull() ?: continue
+                val content = payload.contents.firstOrNull { it.step == null } ?: continue
                 if (content.variables?.elements.isNullOrEmpty()) return
                 campaignId.delayTime?.let { delay(it.toLong()) }
                 shown = prepareAndShowBackendContent(
@@ -1617,7 +1617,8 @@ class GravitySDK private constructor(
         val response = repository.chooseByCampaignId(campaignId, config.options, config.contentSettings, currentUser, pageContext, rules, presentation) ?: return null
         return presentationGate.scoped {
             if (!sessions.isCurrent(currentUser)) return@scoped null
-            sendContentLoaded(response)
+            val hasAutomaticRoot = response.data.firstOrNull()?.payload?.firstOrNull()?.contents?.any { it.step == null } == true
+            if (!presentation || hasAutomaticRoot) sendContentLoaded(response)
             response
         }
     }

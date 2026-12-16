@@ -101,6 +101,22 @@ class ChooseBatchingWireTest {
         }
     }
 
+    @Test fun malformedNestedUnitsKeepValidSiblingsAndNeighbouringBatchAnswers() = runTest {
+        val answer = """{"user":{"uid":"server","ses":"session"},"data":[{"selector":"a","payload":[false,{"campaignId":"a","experienceId":"e","variationId":"v","decisionId":"d","contents":[false,{"contentId":"also-kept","contentType":"native"}]}]},{"selector":"b","payload":[{"campaignId":"good","experienceId":"e","variationId":"v","decisionId":"d","contents":[{"contentId":"kept","contentType":"native"}]}]}]}"""
+        Harness(this) { 200 to answer }.use { h ->
+            h.warm()
+            val a = async { h.fetch("a") }
+            val b = async { h.fetch("b") }
+            val first = a.await()
+            val second = b.await()
+            assertNotNull(second)
+            assertEquals("kept", second!!.data.single().payload.single().contents.single().contentId)
+            assertNotNull(first)
+            assertEquals("also-kept", first!!.data.single().payload.single().contents.single().contentId)
+            assertEquals(1, h.bodies.size)
+        }
+    }
+
     @Test fun batchedCredentialsAreCapturedBeforeWindowAndRouteAtSend() = runTest {
         Harness(this) { 200 to response }.use { h ->
             h.warm()

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep valid content when a response contains malformed entries.
 - Add tooltip campaigns attached to a screen element: `GravityAnchorView` and `GravityAnchorCompose`, plus `fetchAnchorContent`.
 - Tooltips follow the anchor while scrolling, hide with it, and close on a tap, Back, `autoDismissSeconds` or `dismissInApp`.
 - `lockPresentation` also applies to tooltips.

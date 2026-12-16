@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.models
 
 import ai.gravityfield.gravity_sdk.utils.Logger
+import ai.gravityfield.gravity_sdk.network.parseResponseUnit
 
 data class CampaignContent(
     val contentId: String,
@@ -34,11 +35,11 @@ data class CampaignContent(
                 step = (json["step"] as? Number)?.toInt(),
                 variables = if (json["variables"] != null) Variables.fromJson(json["variables"] as Map<String, Any?>) else null,
                 products = if (json["products"] != null) Products.fromJson(json["products"] as Map<String, Any?>) else null,
-                items = if (json["items"] != null) (json["items"] as List<Map<String, Any?>>).map {
-                    Item.fromJson(
-                        it
-                    )
-                } else null,
+                items = if (json["items"] == null) null else {
+                    parseResponseUnit("items") { json["items"] as List<*> }.orEmpty().mapNotNull { item ->
+                        parseResponseUnit("item") { Item.fromJson(item as Map<String, Any?>) }
+                    }
+                },
                 custom = if (json["custom"] != null) CustomModel.fromJson(json["custom"] as Map<String, Any?>) else null,
                 events = if (json["events"] != null) (json["events"] as List<Map<String, Any?>>).map {
                     Event.fromJson(
