@@ -12,6 +12,7 @@
 - Add in-app text and option inputs, conditional visibility and validated form submission through the offline event queue, with step, close, URL and deeplink effects.
 - Keep form state across Activity recreation and inputs above the keyboard, including fullscreen dialogs with zero IME insets.
 - Add `Action.SUBMIT_FORM`; host code with an exhaustive `when` over `Action` needs a new branch.
+- Fixed a crash on Android 5 and 6 when saving the scroll position of inline content.
 
 ## 1.4.0
 

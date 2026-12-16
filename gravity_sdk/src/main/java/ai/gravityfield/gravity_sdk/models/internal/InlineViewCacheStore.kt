@@ -26,8 +26,11 @@ internal class InlineViewCacheStore {
         pageContext: PageContext,
         scrollPosition: ScrollPosition,
     ) {
-        cache.computeIfPresent(key(selector, pageContext)) { _, current ->
-            current.copy(scrollPosition = scrollPosition)
+        // ConcurrentHashMap.computeIfPresent needs API 24; replace is available on every supported version.
+        val key = key(selector, pageContext)
+        while (true) {
+            val current = cache[key] ?: return
+            if (cache.replace(key, current, current.copy(scrollPosition = scrollPosition))) return
         }
     }
 
