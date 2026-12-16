@@ -20,7 +20,8 @@ import ai.gravityfield.gravity_sdk.utils.Logger
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
-import io.ktor.client.engine.android.Android
+import io.ktor.client.engine.okhttp.OkHttp
+import java.util.concurrent.TimeUnit
 import io.ktor.http.HttpHeaders
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.api.createClientPlugin
@@ -114,7 +115,37 @@ internal class GravityRepository(
         }
 
         private fun createHttpClient(json: Json, auth: Boolean): HttpClient {
-            return HttpClient(Android) {
+            return HttpClient(OkHttp) {
+                engine {
+                    config {
+                        connectTimeout(5_000, TimeUnit.MILLISECONDS)
+                        readTimeout(5_000, TimeUnit.MILLISECONDS)
+                        writeTimeout(5_000, TimeUnit.MILLISECONDS)
+                        // A whole-call deadline interrupts progress in headers and body too.
+                        callTimeout(5_000, TimeUnit.MILLISECONDS)
+                        dispatcher(okhttp3.Dispatcher().apply {
+                            maxRequests = 64
+                            maxRequestsPerHost = 64
+                        })
+                        // Reuse connections, retiring idle sockets before the backend's keep-alive limit.
+                        connectionPool(okhttp3.ConnectionPool(5, 30, TimeUnit.SECONDS))
+                        // HTTP/1.1 timeouts retire the socket after a silent network drop.
+                        protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                        addInterceptor { chain ->
+                            val request = chain.request()
+                            val body = request.body
+                            val oneShot = if (request.method == "POST" && body != null) {
+                                request.newBuilder().method(request.method, object : okhttp3.RequestBody() {
+                                    override fun contentType() = body.contentType()
+                                    override fun contentLength() = body.contentLength()
+                                    override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+                                    override fun isOneShot() = true
+                                }).build()
+                            } else request
+                            chain.proceed(oneShot)
+                        }
+                    }
+                }
                 defaultRequest {
                     contentType(ContentType.Application.Json)
                 }
@@ -137,6 +168,7 @@ internal class GravityRepository(
                 install(HttpTimeout) {
                     connectTimeoutMillis = 5000
                     requestTimeoutMillis = 5000
+                    socketTimeoutMillis = 5000
                 }
 
                 // Log only request metadata; Ktor's raw logging includes bodies and exception text.

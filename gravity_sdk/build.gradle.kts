@@ -91,7 +91,7 @@ dependencies {
     implementation(gravitySdk.androidx.ui.tooling.preview)
     implementation(gravitySdk.androidx.material3)
     implementation(gravitySdk.ktor.client.core)
-    implementation(gravitySdk.ktor.client.cio)
+    implementation(gravitySdk.ktor.client.okhttp)
     implementation(gravitySdk.ktor.client.logging)
     implementation(gravitySdk.ktor.client.content.negotiation)
     implementation(gravitySdk.ktor.client.serialization.kotlinx)

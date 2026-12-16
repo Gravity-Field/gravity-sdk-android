@@ -10,7 +10,7 @@ import ai.gravityfield.gravity_sdk.utils.*
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.android.Android
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
@@ -125,7 +125,7 @@ class SentryReportRulesWireTest {
     @Test fun batchedChooseConnectionRefusedIsNotReported() = runBlocking {
         reportToLoopback()
         val closedPort = ServerSocket(0).use { it.localPort }
-        val http = HttpClient(Android) {
+        val http = HttpClient(OkHttp) {
             defaultRequest { contentType(ContentType.Application.Json) }
             install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
         }.also { closeables += it }
@@ -157,7 +157,7 @@ class SentryReportRulesWireTest {
     @Test fun connectionRefusedIsNotReported() = runBlocking {
         reportToLoopback()
         val closedPort = ServerSocket(0).use { it.localPort }
-        val http = HttpClient(Android) {
+        val http = HttpClient(OkHttp) {
             defaultRequest { contentType(ContentType.Application.Json) }
             install(ContentNegotiation) { json(Json { encodeDefaults = true }) }
         }.also { closeables += it }

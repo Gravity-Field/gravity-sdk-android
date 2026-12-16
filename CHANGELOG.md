@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Abort stalled requests after five seconds and keep timed-out events queued.
+- SDK requests now use OkHttp 4 instead of `HttpURLConnection`; global `HttpsURLConnection` SSL and hostname settings no longer apply to them.
 - Keep valid content when a response contains malformed entries.
 - Add tooltip campaigns attached to a screen element: `GravityAnchorView` and `GravityAnchorCompose`, plus `fetchAnchorContent`.
 - Tooltips follow the anchor while scrolling, hide with it, and close on a tap, Back, `autoDismissSeconds` or `dismissInApp`.
