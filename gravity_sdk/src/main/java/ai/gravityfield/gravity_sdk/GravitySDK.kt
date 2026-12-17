@@ -528,7 +528,7 @@ class GravitySDK private constructor(
     )
     internal val visibleImpressionDelivery by lazy {
         VisibleImpressionDelivery(
-            send = { GravityRepository.instance.trackEngagementEvent(listOf(it), apiKey) },
+            send = { GravityRepository.instance.trackEngagementEvent(listOf(it), apiKey, retry = false) },
             retryable = EngagementTransport::isRetryable,
             store = visibleImpressionStore,
             complete = { entry, remove -> finishVisibleImpression(entry, true, impressionOwner, _instance?.impressionOwner, remove) },
@@ -1804,7 +1804,10 @@ class GravitySDK private constructor(
             ioScope.launch {
                 try {
                     repository.trackEngagementEvent(event.urls, apiKey)
-                } catch (_: Throwable) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Logger.e("EngagementEvent", "Engagement delivery failed: ${error.javaClass.simpleName}", cause = error)
                 }
             }
         }

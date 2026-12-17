@@ -9,6 +9,7 @@ import ai.gravityfield.gravity_sdk.models.Slot
 import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.network.GravityRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -63,7 +64,10 @@ internal class ProductEventService private constructor() {
             scope.launch {
                 try {
                     GravityRepository.instance.trackEngagementEvent(event.urls, apiKey)
-                } catch (_: Throwable) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Logger.e("ProductEvent", "Engagement delivery failed: ${error.javaClass.simpleName}", cause = error)
                 }
             }
         }

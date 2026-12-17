@@ -574,11 +574,14 @@ internal class GravityRepository(
         return "${request.method.value} failed: HTTP ${error.response.status.value} $path"
     }
 
-    internal suspend fun trackEngagementEvent(urls: List<String>, apiKey: String? = null) {
+    internal suspend fun trackEngagementEvent(urls: List<String>, apiKey: String? = null, retry: Boolean = true) {
+        val capturedKey = apiKey ?: this.apiKey()
+        val capturedUrls = urls.toList()
         var failure: Exception? = null
-        for (url in urls) {
+        for (url in capturedUrls) {
             try {
-                EngagementTransport(client).send(url, apiKey)
+                val send: suspend () -> Unit = { EngagementTransport(client).send(url, capturedKey) }
+                if (retry) EngagementRequestRetry().send(send) else send()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
