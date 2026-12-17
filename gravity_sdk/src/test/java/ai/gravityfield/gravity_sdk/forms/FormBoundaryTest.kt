@@ -23,6 +23,25 @@ class FormBoundaryTest {
     private val reporting=GravitySDK.instance.errorReportingEnabled
     @Before fun isolateDiagnostics() {GravitySDK.instance.errorReportingEnabled=false}
     @After fun restoreDiagnostics() {GravitySDK.instance.errorReportingEnabled=reporting}
+    @Test fun unknownCloseOnClickKeepsAnActiveFormAndItsDraft() {
+        val host=org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup()
+        GravitySDK.initialize(host.get(),"unknown-form","forms",{})
+        try {
+            val content=CampaignContent.fromJson(mapOf("contentId" to "form","contentType" to "native","deliveryMethod" to "modal","variables" to mapOf("elements" to listOf(mapOf("type" to "text-input","attributeName" to "text")))))
+            val opening=ai.gravityfield.gravity_sdk.utils.ModalImpressionSession {true}
+            showWithOpening(host.get(),content,opening)
+            @Suppress("UNCHECKED_CAST")
+            val bindings=GravitySDK::class.java.getDeclaredField("formBindings").apply {isAccessible=true}.get(GravitySDK.instance) as List<FormBinding>
+            val session=bindings.single().session
+            session.edit("text","draft")
+            var closes=0
+            GravitySDK.instance.onClickHandler(OnClickModel.fromJson(mapOf("action" to "future","closeOnClick" to true)),content,Campaign(null,emptyList()),host.get(),{closes++},opening)
+            assertEquals(0,closes)
+            assertFalse(session.finished)
+            assertEquals("draft",session.state["text"])
+        } finally {GravitySDK.instance.dispose();host.pause().stop().destroy()}
+    }
+
     @Test fun malformedFormElementPreservesItsValidSiblings() {
         val variables = Variables.fromJson(mapOf("elements" to listOf(
             mapOf("type" to "text", "text" to "before"),

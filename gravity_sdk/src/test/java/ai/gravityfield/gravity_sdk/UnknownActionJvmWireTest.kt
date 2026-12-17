@@ -25,6 +25,25 @@ class UnknownActionJvmWireTest {
     @Before fun disableRemoteReports() { GravitySDK.instance.errorReportingEnabled = false }
     @After fun restoreReports() { GravitySDK.instance.errorReportingEnabled = wasReportingEnabled }
 
+    @Test fun unknownWithoutCloseAndMalformedSubmitKeepEveryWindowOpen() {
+        val context = RuntimeEnvironment.getApplication()
+        GravitySDK.initialize(context,"no-close-key","no-close-section",{})
+        try {
+            for (delivery in listOf(DeliveryMethod.MODAL, DeliveryMethod.BOTTOM_SHEET, DeliveryMethod.FULL_SCREEN, DeliveryMethod.SNACK_BAR, DeliveryMethod.TOOLTIP)) {
+                val content = CampaignContent("no-close",null,delivery,"native",1,null,null,null,null,emptyList())
+                var closes = 0
+                val unknown = OnClickModel.fromJson(mapOf("action" to "future", "closeOnClick" to false))
+                val malformed = OnClickModel.fromJson(mapOf("action" to "submit_form", "closeOnClick" to true))
+                assertEquals(Action.UNKNOWN, malformed.action)
+                assertFalse(malformed.closeOnClick)
+                for (click in listOf(unknown, malformed)) {
+                    GravitySDK.instance.onClickHandler(click,content,Campaign(null,emptyList()),context,{closes++})
+                }
+                assertEquals(delivery.toString(),0,closes)
+            }
+        } finally {GravitySDK.instance.dispose()}
+    }
+
     @Test fun unknownContentActionsNeverSendAnotherUnknownEventsUrl() {
         val server = LocalTrackingServer().also { it.start() }
         try {

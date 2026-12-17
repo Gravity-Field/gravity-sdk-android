@@ -2001,6 +2001,7 @@ class GravitySDK private constructor(
                             ::dismiss,
                             opening,
                             ::replace,
+                            acceptsClick = { presentation.acceptsActions },
                         )
                     },
                     item,
@@ -2096,6 +2097,7 @@ class GravitySDK private constructor(
                             dismissCallback = ::dismiss,
                             opening = opening,
                             replaceCallback = ::replace,
+                            acceptsClick = { presentation.acceptsActions },
                         )
                     },
                     item,
@@ -2158,6 +2160,7 @@ class GravitySDK private constructor(
                         ::dismiss,
                         opening,
                         ::replace,
+                        acceptsClick = { presentation.acceptsActions },
                     )
                 },
                 item,
@@ -2219,6 +2222,7 @@ class GravitySDK private constructor(
                 ::dismiss,
                 opening,
                 ::replace,
+                acceptsClick = { !dismissRequested && presentation.acceptsActions && isCurrent() },
             )
         }
 
@@ -2309,7 +2313,9 @@ class GravitySDK private constructor(
         opening: ModalImpressionSession? = null,
         replaceCallback: (() -> Unit)? = null,
         sourceIsCurrent: (() -> Boolean)? = null,
+        acceptsClick: (() -> Boolean)? = sourceIsCurrent,
     ) {
+        if (acceptsClick?.invoke() == false) return
         val action = onClickModel.action
         val form = formBindings.lastOrNull { it.content === content && it.opening === opening && !it.removed }
         if (form != null && (form.silent || !sessions.isCurrent(form.identity) ||
@@ -2317,9 +2323,13 @@ class GravitySDK private constructor(
             (!form.owns && action != Action.CLOSE && action != Action.CANCEL))) return
         if (action == Action.SUBMIT_FORM) {
             if (form != null) submitForm(form,onClickModel,context)
+            else if (content.deliveryMethod == DeliveryMethod.SNACK_BAR && onClickModel.closeOnClick) dismissCallback?.invoke()
             return
         }
-        if (action == Action.UNKNOWN) return
+        if (action == Action.UNKNOWN) {
+            if (form == null && onClickModel.closeOnClick) dismissCallback?.invoke()
+            return
+        }
 
         if(form?.owns == true && (action == Action.CLOSE || action == Action.CANCEL)) form.session.finish("explicitClose")
 

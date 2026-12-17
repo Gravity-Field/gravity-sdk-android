@@ -11,6 +11,7 @@ internal class InAppPresentation(
     var replaced = false
     private var closing = false
     private var result: Boolean? = null
+    val acceptsActions: Boolean get() = !closing && result == null
 
     fun close(completion: (Boolean) -> Unit = {}) {
         if (result != null || closing) { completion(false); return }

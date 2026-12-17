@@ -49,6 +49,25 @@ import java.util.concurrent.TimeUnit
 @LooperMode(LooperMode.Mode.PAUSED)
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class TooltipOverlayContractTest {
+    @Test fun unknownCloseOnClickClosesTooltipOnceAndIgnoresLaterTaps() = runBlocking {
+        OverlayHarness().use { h ->
+            h.bounds=TooltipRect(80.0,100.0,40.0,40.0)
+            h.load()
+            val overlay=h.overlay()
+            h.frame(overlay)
+            @Suppress("UNCHECKED_CAST")
+            val click=overlay.javaClass.getDeclaredField("action").apply {isAccessible=true}.get(overlay) as (OnClickModel)->Unit
+            click(OnClickModel.fromJson(mapOf("action" to "future","closeOnClick" to false)))
+            assertFalse(overlay.isClosing)
+            click(OnClickModel.fromJson(mapOf("action" to "future","closeOnClick" to true)))
+            assertTrue(overlay.isClosing)
+            click(OnClickModel(Action.COPY,"late",null,null,null,null,null,false))
+            h.composeOnly();h.awaitIoJobs();h.sdk.pump()
+            assertEquals(1,h.sdk.callbacks.count {it is ContentCloseEvent})
+            assertFalse(h.sdk.callbacks.any {it is CopyEvent})
+        }
+    }
+
     @Test fun staticAnchorTallContentKeepsChoiceTimeClamp()=assertStaticTallBody(true)
     @Test fun staticAnchorTallContentWithoutFlipKeepsChoiceTimeClamp()=assertStaticTallBody(false)
     private fun assertStaticTallBody(allowFlip:Boolean)=runBlocking {

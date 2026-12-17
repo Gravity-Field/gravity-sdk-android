@@ -35,6 +35,66 @@ import java.util.concurrent.TimeUnit
 class SnackbarEventsTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
+    @Test fun unknownSnackbarCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.SNACK_BAR)
+    @Test fun unknownModalCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.MODAL)
+    @Test fun unknownSheetCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.BOTTOM_SHEET)
+    @Test fun unknownFullscreenCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.FULL_SCREEN)
+    private fun unknownCloseOnClick(delivery: DeliveryMethod) = runBlocking {
+        val h = Harness(TemplateSystemName.SNACKBAR_2, delivery = delivery, buttonAction = "future", closeOnClick = true)
+        try {
+            h.show()
+            if (delivery == DeliveryMethod.MODAL || delivery == DeliveryMethod.BOTTOM_SHEET) h.drawModalStep() else h.drawContent()
+            h.awaitPath("/impression")
+            val click = h.clickAction(inDialog = delivery == DeliveryMethod.MODAL || delivery == DeliveryMethod.BOTTOM_SHEET, finishClosing = false)
+            click() // Retained semantics callback during the closing animation.
+            h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+            assertEquals(delivery.toString(), 1, h.paths.count { it == "/close" })
+            assertEquals(delivery.toString(), 1, h.callbacks.count { it is ContentCloseEvent })
+            assertFalse(h.paths.toString(), "/foreign" in h.paths)
+        } finally { h.close() }
+    }
+
+    @Test fun snackbarSubmitCloseOnClickIsTappableAndOnlyTracksClose() = runBlocking {
+        val h = Harness(TemplateSystemName.SNACKBAR_2, buttonAction = "submit_form", closeOnClick = true)
+        try {
+            h.show(); h.drawContent(); h.awaitPath("/impression")
+            val click = h.clickAction(finishClosing = false)
+            click()
+            h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+            assertEquals(1, h.paths.count { it == "/close" })
+            assertEquals(1, h.callbacks.count { it is ContentCloseEvent })
+            assertTrue(h.paths.toString(), h.paths.all { it in setOf("/impression", "/visible", "/close") })
+        } finally { h.close() }
+    }
+
+    @Test fun snackbarSubmitWithoutCloseOnClickDoesNothing() = runBlocking {
+        val h = Harness(TemplateSystemName.SNACKBAR_2, buttonAction = "submit_form", closeOnClick = false)
+        try {
+            h.show(); h.drawContent(); h.awaitPath("/impression")
+            h.clickAction(); h.awaitTrackingJobs(); h.flush()
+            assertEquals(0, h.callbacks.count { it is ContentCloseEvent })
+            assertFalse(h.paths.toString(), "/submit" in h.paths || "/close" in h.paths)
+            assertTrue(h.isOverlayAttached())
+        } finally { h.close() }
+    }
+
+    @Test fun snackbarIgnoresKnownActionTapDuringClosing() = knownActionDuringClosing(DeliveryMethod.SNACK_BAR)
+    @Test fun sheetIgnoresKnownActionTapDuringClosing() = knownActionDuringClosing(DeliveryMethod.BOTTOM_SHEET)
+    private fun knownActionDuringClosing(delivery: DeliveryMethod) = runBlocking {
+        val h = Harness(TemplateSystemName.SNACKBAR_2, delivery = delivery, buttonAction = "copy", closeOnClick = true)
+        try {
+            h.show()
+            if (delivery == DeliveryMethod.BOTTOM_SHEET) h.drawModalStep() else h.drawContent()
+            h.awaitPath("/impression")
+            val click = h.clickAction(inDialog = delivery == DeliveryMethod.BOTTOM_SHEET, finishClosing = false)
+            click()
+            h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+            assertEquals(1, h.paths.count { it == "/copy" })
+            assertEquals(1, h.callbacks.count { it is CopyEvent })
+            assertEquals(1, h.paths.count { it == "/close" })
+        } finally { h.close() }
+    }
+
     @Test fun dismissBeforeAppearanceReportsRemovalWithoutImpressionOrClose() = runBlocking {
         val h = Harness()
         try {
@@ -801,6 +861,49 @@ class SnackbarEventsTest {
         val h = Harness(frameUi = false)
         try { assertFalse(h.tryShow()); assertNotNull(h.reserveAgain()) } finally { h.close() }
     }
+    @Test fun modalStepPreparationCanChangeDeliveryMethod() = preparedStep(DeliveryMethod.MODAL, changeDelivery = true)
+    @Test fun snackbarStepPreparationCanChangeDeliveryMethod() = preparedStep(DeliveryMethod.SNACK_BAR, changeDelivery = true)
+    @Test fun modalStepPreparationSurvivesSourceDismissal() = preparedStep(DeliveryMethod.MODAL, changeDelivery = false)
+    @Test fun snackbarStepPreparationSurvivesSourceDismissal() = preparedStep(DeliveryMethod.SNACK_BAR, changeDelivery = false)
+    private fun preparedStep(delivery: DeliveryMethod, changeDelivery: Boolean) = runBlocking {
+        val h = Harness(TemplateSystemName.SNACKBAR_2, delivery = delivery, openStep = true, closeOnClick = true)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            val preparation = InAppPreparation(20_000) { content, _ ->
+                entered.complete(Unit)
+                release.await()
+                if (changeDelivery) content.copy(deliveryMethod = DeliveryMethod.FULL_SCREEN) else content
+            }
+            GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk, preparation)
+            h.show()
+            if (delivery == DeliveryMethod.MODAL) h.drawModalStep() else h.drawContent()
+            h.awaitPath("/impression")
+            h.clickAction(inDialog = delivery == DeliveryMethod.MODAL, finishClosing = false)
+            withTimeout(10_000) { while (!entered.isCompleted) { h.flush(); delay(5) } }
+            if (!changeDelivery) {
+                var dismissed: Boolean? = null
+                h.sdk.dismissInApp(h.content.contentId) { dismissed = it }
+                h.flush(); h.finishAnimations()
+                assertEquals("Source closes while preparation is suspended", true, dismissed)
+            }
+            release.complete(Unit)
+            h.awaitTrackingJobs(); h.flush()
+            val registry = GravitySDK::class.java.getDeclaredField("inAppPresentations").apply { isAccessible = true }
+                .get(h.sdk) as InAppPresentationRegistry
+            assertTrue("An accepted step must still be presented", registry.contains("step-two"))
+            if (changeDelivery) h.drawCurrentContent() else h.drawModalStep()
+            h.awaitTrackingJobs(); h.flush()
+            val next = h.callbacks.filterIsInstance<ContentImpressionEvent>().single { it.content.contentId == "step-two" }
+            assertEquals(if (changeDelivery) DeliveryMethod.FULL_SCREEN else DeliveryMethod.MODAL, next.content.deliveryMethod)
+            h.sdk.dismissInApp("step-two")
+            h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+            // Preserve the base's separate close for an explicitly dismissed modal source.
+            assertEquals(if (!changeDelivery && delivery == DeliveryMethod.MODAL) 2 else 1,
+                h.callbacks.count { it is ContentCloseEvent })
+        } finally { release.complete(Unit); h.close() }
+    }
+
     @Test fun openStepReplacesTheCurrentStepRegardlessOfCloseOnClick() = runBlocking {
         val failures = mutableListOf<String>()
         for (delivery in listOf(DeliveryMethod.FULL_SCREEN, DeliveryMethod.MODAL, DeliveryMethod.BOTTOM_SHEET)) {
@@ -987,7 +1090,7 @@ class SnackbarEventsTest {
         } finally { h.close() }
     }
 
-    private class Harness(template: TemplateSystemName = TemplateSystemName.SNACKBAR_1, hasOnClose: Boolean = true, unknownActions: Boolean = false, frameUi: Boolean = true, openStep: Boolean = false, delivery: DeliveryMethod = DeliveryMethod.SNACK_BAR, hasVisibleUrl: Boolean = true, closeOnClick: Boolean? = null) {
+    private class Harness(template: TemplateSystemName = TemplateSystemName.SNACKBAR_1, hasOnClose: Boolean = true, unknownActions: Boolean = false, frameUi: Boolean = true, openStep: Boolean = false, delivery: DeliveryMethod = DeliveryMethod.SNACK_BAR, hasVisibleUrl: Boolean = true, closeOnClick: Boolean? = null, buttonAction: String? = null) {
         private val reporting = GravitySDK.instance.errorReportingEnabled
         private val freshProcess = UserIdTestProcess.start()
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).apply {
@@ -1053,13 +1156,15 @@ class SnackbarEventsTest {
                 Variables.fromJson(mapOf(
                     "frameUI" to (if (frameUi) mapOf("container" to mapOf("style" to emptyMap<String, Any>())) else null),
                     "elements" to listOf(mapOf("type" to "text", "text" to "Hello"),
-                        mapOf("type" to "button", "text" to "Action", "onClick" to mapOf("action" to if (openStep) "open_step" else "close", "step" to 2, "closeOnClick" to closeOnClick).filterValues { it != null })),
+                        mapOf("type" to "button", "text" to "Action", "onClick" to mapOf("action" to (buttonAction ?: if (openStep) "open_step" else "close"), "step" to 2, "copyData" to "copied", "event" to mapOf("type" to "test", "name" to "Submit"), "default" to mapOf("do" to listOf(mapOf("effect" to "none"))), "closeOnClick" to closeOnClick).filterValues { it != null })),
                     "onImpression" to mapOf("action" to if (unknownActions) "future" else "impression"),
                     "onClose" to (if (hasOnClose) mapOf("action" to if (unknownActions) "future" else "close") else null)).filterValues { it != null }),
                 null, null, null, listOf(
                     Event(Action.IMPRESSION, listOf("${server.url}/impression")),
                     Event(Action.VISIBLE_IMPRESSION, if (hasVisibleUrl) listOf("${server.url}/visible") else emptyList()),
                     Event(Action.CLOSE, listOf("${server.url}/close")),
+                    Event(Action.SUBMIT_FORM, listOf("${server.url}/submit")),
+                    Event(Action.COPY, listOf("${server.url}/copy")),
                     Event(Action.UNKNOWN, listOf("${server.url}/foreign"))))
             campaign = Campaign(null, listOf(CampaignVariation(campaignId, "e", "v", "d", listOf(content,
                 content.copy(contentId = "step-two", step = 2, templateSystemName = null, deliveryMethod = DeliveryMethod.MODAL)))))
@@ -1110,6 +1215,10 @@ class SnackbarEventsTest {
             repeat(8) { composeWithoutDrawing() }
             drawView(requireNotNull(overlay))
         }
+        suspend fun drawCurrentContent() {
+            repeat(8) { composeWithoutDrawing() }
+            drawView(currentOverlay())
+        }
         private suspend fun drawView(view: View) {
             val width = activity.get().window.decorView.width
             val height = activity.get().window.decorView.height
@@ -1142,7 +1251,7 @@ class SnackbarEventsTest {
                 listener.javaClass.declaredFields.map { it.isAccessible = true; it.get(listener) }
             }.filterIsInstance<ModalImpressionSession>().firstOrNull()
         }
-        suspend fun clickAction(inDialog: Boolean = false): () -> Boolean {
+        suspend fun clickAction(inDialog: Boolean = false, finishClosing: Boolean = true): () -> Boolean {
             fun roots(view: View): Sequence<androidx.compose.ui.platform.ViewRootForTest> = sequence {
                 if (view is androidx.compose.ui.platform.ViewRootForTest) yield(view)
                 if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(roots(view.getChildAt(index)))
@@ -1157,9 +1266,10 @@ class SnackbarEventsTest {
                         nodes(candidate).any { child -> child.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.any { it.text == "Action" } == true }
                 }
             val click = requireNotNull(node.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action)
+            assertFalse("Action must be tappable", node.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
             assertTrue(click.invoke())
             flush()
-            if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) finishAnimations()
+            if (finishClosing && content.deliveryMethod == DeliveryMethod.SNACK_BAR) finishAnimations()
             return click
         }
         suspend fun drawModalStep() {
