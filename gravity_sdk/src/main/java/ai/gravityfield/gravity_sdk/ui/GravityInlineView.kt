@@ -134,6 +134,7 @@ class GravityInlineView @JvmOverloads constructor(
                 loaderLayoutResId,
                 pageContextProvider,
                 rules = inlineRules,
+                recreation = rememberInlineRecreationState(selector, inlinePageContext, inlineRules),
             ) {
                 post {
                     layoutParams = layoutParams.apply {
@@ -161,27 +162,33 @@ private fun GravityView(
     loaderLayoutResId: Int,
     pageContextProvider: PageContextProvider,
     rules: List<RtRule>?,
+    recreation: InlineRecreationEntry,
     changeHeight: (Double) -> Unit,
 ) {
-    var result by remember { mutableStateOf<ContentResponse?>(null) }
-    var pageContext by remember { mutableStateOf<PageContext?>(null) }
+    var result by remember { mutableStateOf(recreation.snapshot()?.response) }
+    var pageContext by remember { mutableStateOf(recreation.selection.page) }
     var isLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
-    LaunchedEffect(selector, rules) {
+    LaunchedEffect(selector, rules, recreation) {
         pageContextProvider.setListener {
             pageContext = it
 
             request?.cancel()
             request = scope.launch(Dispatchers.IO) {
                 val sdk = GravitySDK.awaitInitializedInstance()
+                var loadedVersion: Long? = null
                 sdk.loadInlineContent(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
+                        loadedVersion = identity.identityVersion
+                        val saved = recreation.snapshot()?.takeIf { it.version == identity.identityVersion }
                         val cache = if (rules == null) sdk.getInlineViewCache(selector, it) else null
-                        if (cache != null) {
+                        if (saved != null) {
+                            saved.response
+                        } else if (cache != null) {
                             cache.content
                         } else {
                             withContext(Dispatchers.Main) { isLoading = true }
@@ -191,6 +198,7 @@ private fun GravityView(
                         }
                     },
                     loaded = { contentResponse ->
+                        recreation.record(contentResponse, loadedVersion)
                         val campaign = contentResponse?.data?.firstOrNull()
                         val payload = campaign?.payload?.firstOrNull()
                         val content =
@@ -217,7 +225,7 @@ private fun GravityView(
 
     }
 
-    DisposableEffect(selector, rules) {
+    DisposableEffect(selector, rules, recreation) {
         onDispose {
             pageContextProvider.removeListener()
             request?.cancel()
@@ -270,8 +278,9 @@ private fun GravityView(
                     pageContext!!,
                 )?.scrollPosition
 
-                LaunchedEffect(payload?.campaignId, content.contentId) {
-                    ContentEventService.instance.sendContentImpression(content, campaign)
+                val impressionKey = recreation.impressionKey
+                LaunchedEffect(payload?.campaignId, content.contentId, impressionKey) {
+                    if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign)
                 }
 
                 BoxWithConstraints(

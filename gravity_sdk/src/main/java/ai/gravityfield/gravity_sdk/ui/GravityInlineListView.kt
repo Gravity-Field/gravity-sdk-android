@@ -146,6 +146,7 @@ class GravityInlineListView @JvmOverloads constructor(
                 loaderLayoutResId,
                 pageContextProvider,
                 rules = inlineRules,
+                recreation = rememberInlineRecreationState(groupSelector, placementPageContext, inlineRules),
                 resetCachedImpressions = resetCachedImpressions,
                 onImpressionsAdopted = { resetCachedImpressions = false },
             ) {
@@ -175,19 +176,20 @@ private fun GravityListView(
     loaderLayoutResId: Int,
     pageContextProvider: PageContextProvider,
     rules: List<RtRule>?,
+    recreation: InlineRecreationEntry,
     resetCachedImpressions: Boolean,
     onImpressionsAdopted: () -> Unit,
     changeHeight: (Double) -> Unit,
 ) {
-    var items by remember { mutableStateOf<List<InlineListViewItem>?>(null) }
-    var pageContext by remember { mutableStateOf<PageContext?>(null) }
+    var items by remember { mutableStateOf(recreation.snapshot()?.let { inlineListItems(it.response) }) }
+    var pageContext by remember { mutableStateOf(recreation.selection.page) }
     var isLoading by remember { mutableStateOf(false) }
-    var cardImpressions by remember { mutableStateOf(InlineListImpressions()) }
+    var cardImpressions by remember { mutableStateOf(recreation.listImpressions) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
-    LaunchedEffect(groupSelector, rules) {
+    LaunchedEffect(groupSelector, rules, recreation) {
         pageContextProvider.setListener {
             pageContext = it
 
@@ -195,11 +197,18 @@ private fun GravityListView(
             request = scope.launch(Dispatchers.IO) {
                 val sdk = GravitySDK.awaitInitializedInstance()
                 var pendingImpressions = InlineListImpressions()
+                var loadedVersion: Long? = null
                 sdk.loadInlineContent(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
+                        pendingImpressions = InlineListImpressions()
+                        loadedVersion = identity.identityVersion
+                        val saved = recreation.snapshot()?.takeIf { it.version == identity.identityVersion }
                         val cache = if (rules == null) sdk.getInlineListViewCache(groupSelector, it) else null
-                        if (cache != null) {
+                        if (saved != null) {
+                            pendingImpressions = recreation.listImpressions
+                            saved.response
+                        } else if (cache != null) {
                             pendingImpressions = if (resetCachedImpressions) InlineListImpressions() else cache.listImpressions
                             if (resetCachedImpressions) sdk.putInlineListViewCache(groupSelector, it, cache.copy(listImpressions = pendingImpressions), identity)
                             cache.content
@@ -211,18 +220,12 @@ private fun GravityListView(
                         }
                     },
                     loaded = { contentResponse ->
+                        recreation.record(contentResponse, loadedVersion)
+                        recreation.listImpressions = pendingImpressions
                         cardImpressions = pendingImpressions
                         onImpressionsAdopted()
                         isLoading = false
-                        val contentItems = mutableListOf<InlineListViewItem>()
-                        val campaigns = contentResponse?.data ?: emptyList()
-                        for (campaign in campaigns) {
-                            val payload = campaign.payload.firstOrNull() ?: continue
-                            val content =
-                                payload.contents.sortedBy { it.step }.firstOrNull() ?: continue
-                            contentItems.add(InlineListViewItem(campaign, content))
-                        }
-                        items = contentItems
+                        items = inlineListItems(contentResponse)
                     },
                     failed = { identity, _ ->
                         isLoading = false
@@ -234,7 +237,7 @@ private fun GravityListView(
         }
     }
 
-    DisposableEffect(groupSelector, rules) {
+    DisposableEffect(groupSelector, rules, recreation) {
         onDispose {
             pageContextProvider.removeListener()
             request?.cancel()
@@ -284,6 +287,12 @@ private fun GravityListView(
         }
     }
 }
+
+private fun inlineListItems(response: ai.gravityfield.gravity_sdk.network.ContentResponse?): List<InlineListViewItem> =
+    response?.data.orEmpty().mapNotNull { campaign ->
+        val content = campaign.payload.firstOrNull()?.contents?.sortedBy { it.step }?.firstOrNull()
+        content?.let { InlineListViewItem(campaign, it) }
+    }
 
 private data class InlineListViewItem(
     val campaign: Campaign,

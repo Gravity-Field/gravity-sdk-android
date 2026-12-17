@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Keep loaded inline content and impressions through Activity recreation.
 - Report impressions when inline content changes after initialization.
 - Track each inline list card once per loaded list.
 - Count row product impressions once per content showing.

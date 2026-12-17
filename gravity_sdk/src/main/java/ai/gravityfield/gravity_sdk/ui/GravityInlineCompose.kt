@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Inline content whose recommendations follow [rules]; null omits rules from the request.
@@ -63,7 +62,7 @@ fun GravityInlineCompose(
     selector: String,
     pageContext: PageContext,
     loader: (@Composable () -> Unit)?,
-) = InlineComposePlacement(modifier, selector, pageContext, loader, rules = null)
+) = GravityInlineCompose(modifier, selector, pageContext, loader, rules = null)
 
 @Composable
 private fun InlineComposePlacement(
@@ -73,20 +72,29 @@ private fun InlineComposePlacement(
     loader: (@Composable () -> Unit)?,
     rules: List<RtRule>?,
 ) {
-    var campaign by remember { mutableStateOf<Campaign?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var changedHeight by remember { mutableStateOf<Double?>(null) }
+    val recreation = rememberInlineRecreationState(selector, remember { pageContext }, rules)
+    var campaign by remember { mutableStateOf(recreation.snapshot()?.response?.data?.firstOrNull()) }
+    var isLoading by remember { mutableStateOf(recreation.snapshot() == null) }
+    val restoredContent = campaign?.payload?.firstOrNull()?.contents?.sortedBy { it.step }?.firstOrNull()
+    var changedHeight by remember {
+        mutableStateOf(if (recreation.snapshot() != null && restoredContent == null) 0.0
+            else restoredContent?.variables?.frameUI?.container?.style?.size?.height)
+    }
 
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(selector) {
-        campaign = null
+    LaunchedEffect(selector, rules, recreation) {
+        if (recreation.snapshot() == null) campaign = null
 
         val sdk = GravitySDK.awaitInitializedInstance()
-        scope.launch(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
+            var loadedVersion: Long? = null
             sdk.loadInlineContent(
-                load = { sdk.getContentBySelector(selector, pageContext, rules) },
+                load = { identity ->
+                    loadedVersion = identity.identityVersion
+                    val saved = recreation.snapshot()?.takeIf { it.version == identity.identityVersion }
+                    if (saved != null) saved.response else sdk.getContentBySelector(selector, pageContext, rules)
+                },
                 loaded = { result ->
+                    recreation.record(result, loadedVersion)
                     isLoading = false
                     campaign = result?.data?.firstOrNull()
                     val payload = campaign?.payload?.firstOrNull()
@@ -137,8 +145,9 @@ private fun InlineComposePlacement(
                 val backgroundFit = style?.backgroundFit ?: ContentScale.Crop
                 val context = LocalContext.current
 
-                LaunchedEffect(Unit) {
-                    ContentEventService.instance.sendContentImpression(content, campaign!!)
+                val impressionKey = recreation.impressionKey
+                LaunchedEffect(impressionKey) {
+                    if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign!!)
                 }
 
                 BoxWithConstraints(

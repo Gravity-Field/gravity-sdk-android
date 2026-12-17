@@ -32,6 +32,8 @@ internal class RecordingServer {
 
     @Volatile var chooseResponder: ((JSONObject) -> JSONArray)? = null
 
+    @Volatile var chooseStatus: Int = 200
+    @Volatile var disconnectChoose: Boolean = false
     @Volatile var eventStatus: Int = 200
 
     val url = "http://127.0.0.1:${serverSocket.localPort}"
@@ -98,6 +100,7 @@ internal class RecordingServer {
             val body = runCatching { JSONObject(String(bodyBytes, 0, read)) }.getOrDefault(JSONObject())
             requests.add(Request(path, body, headers))
 
+            if (path.endsWith("/choose") && disconnectChoose) return
             val answer = JSONObject().put("user", responseUser)
             if (path.endsWith("/visit") || path.endsWith("/event")) {
                 answer.put("campaigns", campaigns)
@@ -107,7 +110,7 @@ internal class RecordingServer {
             val bytes = answer.toString().toByteArray()
             it.getOutputStream().apply {
                 write(
-                    ("HTTP/1.1 ${if (path.endsWith("/event")) eventStatus else 200} Fixture\r\n" +
+                    ("HTTP/1.1 ${if (path.endsWith("/event")) eventStatus else if (path.endsWith("/choose")) chooseStatus else 200} Fixture\r\n" +
                             "Content-Type: application/json\r\n" +
                             "Content-Length: ${bytes.size}\r\n" +
                             "Connection: close\r\n\r\n").toByteArray()
