@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Report impressions when inline content changes after initialization.
 - Track each inline list card once per loaded list.
 - Count row product impressions once per content showing.
 - Keep product rows visible when a response contains malformed product slots.

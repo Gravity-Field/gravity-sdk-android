@@ -101,22 +101,28 @@ class GravityInlineView @JvmOverloads constructor(
         typedArray.recycle()
     }
 
-    private val pageContextProvider = PageContextProvider()
+    private var inlinePageContext by mutableStateOf<PageContext?>(null)
     private var inlineRules by mutableStateOf<List<RtRule>?>(null)
 
     /** Reload this placement with recommendation rules; null omits rules from the request. */
     fun setRules(rules: List<RtRule>?) {
-        inlineRules = rules?.toList()
+        val selection = rules?.toList()
+        if (inlineRules == selection) return
+        inlineRules = selection
     }
 
     fun init(pageContext: PageContext) {
-        pageContextProvider.provide(pageContext)
+        if (inlinePageContext == pageContext) return
+        inlinePageContext = pageContext
     }
 
     @Composable
     override fun Content() {
-        // A new rules selection starts a fresh placement, so the new content reports its own impression.
-        key(inlineRules) {
+        // Context and rules changes replace the placement, including its request and impression.
+        key(inlineRules, inlinePageContext) {
+            val pageContextProvider = remember {
+                PageContextProvider().apply { inlinePageContext?.let(::provide) }
+            }
             GravityView(
                 selector,
                 colorInt,
@@ -264,7 +270,7 @@ private fun GravityView(
                     pageContext!!,
                 )?.scrollPosition
 
-                LaunchedEffect(Unit) {
+                LaunchedEffect(payload?.campaignId, content.contentId) {
                     ContentEventService.instance.sendContentImpression(content, campaign)
                 }
 
