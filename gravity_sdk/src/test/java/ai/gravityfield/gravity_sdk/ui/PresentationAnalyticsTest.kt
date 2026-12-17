@@ -23,15 +23,31 @@ class PresentationAnalyticsTest {
         assertTrue(analytics.gridProducts("other").isEmpty())
     }
 
-    @Test fun remountedRowSkipsOnlyTheRepeatOfAlreadyReportedProducts() {
+    @Test fun rowProductsAreScopedToContentAndRetainedAcrossRemounts() {
         val analytics = PresentationAnalytics()
-        val reported = Any()
-        val unseen = Any()
-        assertTrue(analytics.shouldReportRowProduct(reported))
-        assertTrue("Scrolling back in the same mount reports again", analytics.shouldReportRowProduct(reported))
+        val first = analytics.rowProducts("content")
+        assertTrue(first.add(RowProductIdentity.SlotId("slot-1")))
+        assertFalse(first.add(RowProductIdentity.SlotId("slot-1")))
         analytics.remounted()
-        assertFalse("A rotation is not a new view of the product", analytics.shouldReportRowProduct(reported))
-        assertTrue(analytics.shouldReportRowProduct(reported))
-        assertTrue(analytics.shouldReportRowProduct(unseen))
+        assertSame(first, analytics.rowProducts("content"))
+        assertFalse(analytics.rowProducts("content").add(RowProductIdentity.SlotId("slot-1")))
+        assertTrue(analytics.rowProducts("other-content").add(RowProductIdentity.SlotId("slot-1")))
+        assertTrue(first.add(RowProductIdentity.SlotId("unseen-slot")))
+    }
+
+    @Test fun missingSlotIdsUseDistinctIndicesAcrossRemounts() {
+        val analytics = PresentationAnalytics()
+        val products = analytics.rowProducts("content")
+        assertTrue(products.add(RowProductIdentity.Index(0)))
+        assertTrue(products.add(RowProductIdentity.Index(1)))
+        assertTrue(products.add(RowProductIdentity.SlotId("0")))
+        analytics.remounted()
+        assertFalse(analytics.rowProducts("content").add(RowProductIdentity.Index(0)))
+        assertFalse(analytics.rowProducts("content").add(RowProductIdentity.Index(1)))
+    }
+
+    @Test fun newShowingAllowsTheSameRowProductAgain() {
+        assertTrue(PresentationAnalytics().rowProducts("content").add(RowProductIdentity.SlotId("slot-1")))
+        assertTrue(PresentationAnalytics().rowProducts("content").add(RowProductIdentity.SlotId("slot-1")))
     }
 }

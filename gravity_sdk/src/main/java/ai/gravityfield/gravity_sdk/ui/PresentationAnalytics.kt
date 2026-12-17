@@ -1,8 +1,6 @@
 package ai.gravityfield.gravity_sdk.ui
 
 import androidx.compose.runtime.compositionLocalOf
-import java.util.Collections
-import java.util.IdentityHashMap
 
 /**
  * UI-thread analytics memory of one SDK in-app presentation. It outlives the composition, so a
@@ -11,8 +9,7 @@ import java.util.IdentityHashMap
 internal class PresentationAnalytics {
     private var impressionClaimed = false
     private val gridProducts = mutableMapOf<String, MutableSet<String>>()
-    private val reportedRowProducts: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
-    private val restoredRowProducts: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
+    private val rowProducts = mutableMapOf<String, MutableSet<RowProductIdentity>>()
 
     /** True only for the first content impression of this presentation. */
     fun claimImpression(): Boolean {
@@ -24,16 +21,16 @@ internal class PresentationAnalytics {
     /** Grid cells report once per presentation, across remounts. */
     fun gridProducts(contentId: String): MutableSet<String> = gridProducts.getOrPut(contentId) { mutableSetOf() }
 
-    /** A remounted row repeats no report for a product it already reported; later re-entries still report. */
-    fun remounted() {
-        restoredRowProducts.clear()
-        restoredRowProducts.addAll(reportedRowProducts)
-    }
+    /** Row cells, like grid cells, report once per slot ID and content in this presentation. */
+    fun rowProducts(contentId: String): MutableSet<RowProductIdentity> = rowProducts.getOrPut(contentId) { mutableSetOf() }
 
-    fun shouldReportRowProduct(slot: Any): Boolean {
-        reportedRowProducts.add(slot)
-        return !restoredRowProducts.remove(slot)
-    }
+    /** A host remount retains this showing's content and product claims. */
+    fun remounted() = Unit
 }
 
 internal val LocalPresentationAnalytics = compositionLocalOf<PresentationAnalytics?> { null }
+
+internal sealed interface RowProductIdentity {
+    data class SlotId(val value: String) : RowProductIdentity
+    data class Index(val value: Int) : RowProductIdentity
+}

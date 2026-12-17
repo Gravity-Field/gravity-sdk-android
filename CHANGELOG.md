@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-
+- Count row product impressions once per content showing.
 - Keep product rows visible when a response contains malformed product slots.
 - Try the next automatic campaign when the selected content is empty.
 - Skip stale automatic content and release delays when a request becomes invalid.

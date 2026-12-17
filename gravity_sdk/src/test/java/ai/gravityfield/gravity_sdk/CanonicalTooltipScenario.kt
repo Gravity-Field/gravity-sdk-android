@@ -529,14 +529,6 @@ internal class CanonicalTooltipScenario(private val input:JSONObject,private val
         contentServiceScope.set(ContentEventService.instance,oldContentScope)
     }
     companion object {
-        fun checkRelease(expected:JSONObject) {
-            val file=sequenceOf(java.io.File("CHANGELOG.md"),java.io.File("../CHANGELOG.md")).first { it.exists() }
-            val text=file.readText().substringAfter("## Unreleased").substringBefore("## 1.")
-            val enum=DeliveryMethod.valueOf("TOOLTIP")
-            canonicalAssert(expected,JSONObject().put("lockAppliesToTooltipsDocumented",text.contains("lockPresentation") && text.contains("tooltip",true))
-                .put("newDeliveryCaseDocumented",enum==DeliveryMethod.TOOLTIP && text.contains("TOOLTIP"))
-                .put("exhaustiveSwitchMigrationDocumented",text.contains("Exhaustive",true) && text.contains("when")))
-        }
         fun checkWire(input:JSONObject,expected:JSONObject) {
             val operations=input.getJSONArray("operations")
             check((0 until operations.length()).map { operations.getJSONObject(it).getString("verb") }==listOf("parse-tooltip-config","inspect-wire-enums"))

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,9 @@ internal fun ProductsRow(
     if (slots.isEmpty()) return
     val style = element.style
     val presentationAnalytics = LocalPresentationAnalytics.current
+    val visibleProducts = remember(content.contentId, campaign, presentationAnalytics) {
+        presentationAnalytics?.rowProducts(content.contentId) ?: mutableSetOf()
+    }
     val height = style.size?.height
     val margin = style.margin
     val paddingValues = if (style.padding != null)
@@ -75,8 +79,12 @@ internal fun ProductsRow(
             items(slots.size) { index ->
                 val slot = slots[index]
                 VisibilityDetector(
+                    once = true,
+                    observeViewportChanges = true,
+                    visibilityKey = listOf(content.contentId, campaign, presentationAnalytics, slot.slotId, index),
                     onVisible = {
-                        if (presentationAnalytics?.shouldReportRowProduct(slot) != false) {
+                        val identity = slot.slotId?.let { RowProductIdentity.SlotId(it) } ?: RowProductIdentity.Index(index)
+                        if (visibleProducts.add(identity)) {
                             ProductEventService.instance.sendProductVisibleImpression(
                                 slot,
                                 content,
