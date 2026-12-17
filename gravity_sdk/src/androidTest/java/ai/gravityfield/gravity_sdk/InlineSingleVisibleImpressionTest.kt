@@ -32,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal object SingleVisibleFixture {
     @Volatile var activity: WeakReference<InlineSingleVisibleActivity>? = null
     var host = "compose"
+    val ready = mutableStateOf(false)
     val offset = mutableIntStateOf(51)
     val tick = mutableIntStateOf(0)
     val page = mutableStateOf(PageContext(ContextType.OTHER, emptyList(), "/single"))
@@ -42,6 +43,7 @@ class InlineSingleVisibleActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         SingleVisibleFixture.activity = WeakReference(this)
         setContent {
+            if (!SingleVisibleFixture.ready.value) return@setContent
             val page = SingleVisibleFixture.page.value
             val tick = SingleVisibleFixture.tick.intValue
             Box(Modifier.size(100.dp).clipToBounds()) {
@@ -90,6 +92,7 @@ class InlineSingleVisibleImpressionTest(private val host: String) {
         }
         server.chooseData = data
         instrumentation.runOnMainSync {
+            SingleVisibleFixture.ready.value = false
             SingleVisibleFixture.host = host
             SingleVisibleFixture.offset.intValue = if (mode in listOf("unseen", "brief")) 200 else if (mode == "lifecycle") 51 else 0
             SingleVisibleFixture.tick.intValue = 0
@@ -100,6 +103,10 @@ class InlineSingleVisibleImpressionTest(private val host: String) {
             GravitySDK.instance.setUser("owner", "session")
         }
         val scenario = ActivityScenario.launch(InlineSingleVisibleActivity::class.java)
+        compose.waitForIdle()
+        instrumentation.uiAutomation.waitForIdle(500, 5000)
+        instrumentation.runOnMainSync { SingleVisibleFixture.ready.value = true }
+        compose.waitForIdle()
         fun rotate() {
             val old = SingleVisibleFixture.activity?.get()!!
             val landscape = old.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE

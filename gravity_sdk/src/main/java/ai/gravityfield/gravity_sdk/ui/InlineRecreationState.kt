@@ -64,6 +64,12 @@ internal class InlineRecreationCache {
         if (old != null && old.selection == selection && old.validFor(version)) return old
         return InlineRecreationEntry(selection, version).also { entries[token] = it }
     }
+    @Synchronized fun find(token: String, selection: InlineRecreationSelection, version: Long?): InlineRecreationEntry? = entries[token]?.takeIf { it.selection == selection && it.validFor(version) }
+    @Synchronized fun adopt(token: String, entry: InlineRecreationEntry): InlineRecreationEntry {
+        entries.entries.removeAll { it.key != token && it.value === entry }
+        entries[token] = entry
+        return entry
+    }
     @Synchronized fun remove(token: String, expected: InlineRecreationEntry) { if (entries[token] === expected) entries.remove(token) }
     @Synchronized fun clear() { entries.clear() }
 }
@@ -91,7 +97,7 @@ internal fun rememberInlineRecreationState(selector: String, page: PageContext?,
     }
     return entry
 }
-private fun inlineActivity(context: Context): Activity? {
+internal fun inlineActivity(context: Context): Activity? {
     var current = context
     while (current is ContextWrapper) {
         if (current is Activity) return current

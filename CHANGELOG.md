@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Retain XML inline placements through rotation without requiring unique view IDs.
 - Count XML inline content and product impressions once per cached load.
 - Track single inline visible impressions once per content load.
 - Show the first unnumbered campaign content in inline placements.

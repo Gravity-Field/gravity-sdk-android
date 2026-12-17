@@ -116,6 +116,20 @@ class GravityInlineView @JvmOverloads constructor(
         inlinePageContext = pageContext
     }
 
+    private val xmlRecreation = InlineXmlRecreationBinding()
+
+    override fun onAttachedToWindow() {
+        xmlRecreation.attach(this, xmlRecreationSelection())
+        super.onAttachedToWindow()
+    }
+
+    override fun onDetachedFromWindow() {
+        xmlRecreation.detach(this)
+        super.onDetachedFromWindow()
+    }
+
+    internal fun xmlRecreationSelection() = InlineXmlSelection(false, InlineRecreationSelection(selector, inlinePageContext, inlineRules))
+
     @Composable
     override fun Content() {
         // Context and rules changes replace the placement, including its request and impression.
@@ -134,7 +148,7 @@ class GravityInlineView @JvmOverloads constructor(
                 loaderLayoutResId,
                 pageContextProvider,
                 rules = inlineRules,
-                recreation = rememberInlineRecreationState(selector, inlinePageContext, inlineRules),
+                recreation = rememberInlineXmlRecreationState(this@GravityInlineView, xmlRecreation, xmlRecreationSelection()),
             ) {
                 post {
                     layoutParams = layoutParams.apply {

@@ -130,6 +130,20 @@ class GravityInlineListView @JvmOverloads constructor(
         placementPageContext = pageContext
     }
 
+    private val xmlRecreation = InlineXmlRecreationBinding()
+
+    override fun onAttachedToWindow() {
+        xmlRecreation.attach(this, xmlRecreationSelection())
+        super.onAttachedToWindow()
+    }
+
+    override fun onDetachedFromWindow() {
+        xmlRecreation.detach(this)
+        super.onDetachedFromWindow()
+    }
+
+    internal fun xmlRecreationSelection() = InlineXmlSelection(true, InlineRecreationSelection(groupSelector, placementPageContext, inlineRules))
+
     @Composable
     override fun Content() {
         // A new rules selection starts a fresh placement without the previous request or content.
@@ -146,7 +160,7 @@ class GravityInlineListView @JvmOverloads constructor(
                 loaderLayoutResId,
                 pageContextProvider,
                 rules = inlineRules,
-                recreation = rememberInlineRecreationState(groupSelector, placementPageContext, inlineRules),
+                recreation = rememberInlineXmlRecreationState(this@GravityInlineListView, xmlRecreation, xmlRecreationSelection()),
                 resetCachedImpressions = resetCachedImpressions,
                 onImpressionsAdopted = { resetCachedImpressions = false },
             ) {
