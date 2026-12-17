@@ -84,7 +84,7 @@ internal fun ProductsRow(
                     observeViewportChanges = true,
                     visibilityKey = listOf(content.contentId, campaign, presentationAnalytics, slot.slotId, index),
                     onVisible = {
-                        val identity = slot.slotId?.let { RowProductIdentity.SlotId(it) } ?: RowProductIdentity.Index(index)
+                        val identity = slot.slotId?.let { ProductImpressionIdentity.SlotId(it) } ?: ProductImpressionIdentity.Index(index)
                         if (visibleProducts.add(identity)) {
                             ProductEventService.instance.sendProductVisibleImpression(
                                 slot,

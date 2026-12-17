@@ -249,6 +249,7 @@ private fun GravityView(
             .clip(shape),
         contentAlignment = Alignment.Center
     ) {
+        CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
         val campaign = result?.data?.firstOrNull()
         val payload = campaign?.payload?.firstOrNull()
         val content =
@@ -361,5 +362,6 @@ private fun GravityView(
                 }
             }
         }
+    }
     }
 }

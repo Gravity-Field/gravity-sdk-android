@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
@@ -75,12 +76,15 @@ class InlineRecreationTest {
     @Test fun viewRecreationKeepsContentRequestAndImpression() = exercise(true)
     @Test fun identicalComposePlacementsKeepSeparateImpressions() = exercise(false, copies = 2)
     @Test fun aFinishedActivityStartsANewShowing() = exercise(false, finishInstead = true)
+    @Test fun composeGridKeepsMissingSlotClaimsAcrossRecreation() = exercise(false, grid = true)
+    @Test fun viewGridKeepsMissingSlotClaimsAcrossRecreation() = exercise(true, grid = true)
+    @Test fun listGridKeepsMissingSlotClaimsAcrossRecreation() = exercise(false, list = true, grid = true)
     @Test fun listRecreationRetainsRuleLoadAndBothImpressions() = exercise(false, list = true)
     @Test fun physicalListRotationRetainsRuleLoadAndBothImpressions() = exercise(false, list = true, rotateDisplay = true)
     @Test fun physicalComposeRotationKeepsOneShowing() = exercise(false, rotateDisplay = true)
     @Test fun physicalViewRotationKeepsOneShowing() = exercise(true, rotateDisplay = true)
 
-    private fun exercise(view: Boolean, copies: Int = 1, finishInstead: Boolean = false, rotateDisplay: Boolean = false, list: Boolean = false) {
+    private fun exercise(view: Boolean, copies: Int = 1, finishInstead: Boolean = false, rotateDisplay: Boolean = false, list: Boolean = false, grid: Boolean = false) {
         InlineRecreationFixture.viewMode = view
         InlineRecreationFixture.listMode = list
         InlineRecreationFixture.copies = copies
@@ -88,9 +92,26 @@ class InlineRecreationTest {
         val server = RecordingServer().also { it.start() }
         server.chooseResponder = { body ->
             val page = body.getJSONObject("ctx").getString("location")
-            JSONArray("""[{"payload":[{"campaignId":"retained","experienceId":"e","variationId":"v","decisionId":"d","contents":[{"contentId":"same-content","contentType":"native","deliveryMethod":"inline","events":[{"type":"impression","urls":["${server.url}/impression"]},{"type":"visible_impression","urls":["${server.url}/visible"]}],"variables":{"onImpression":{"action":"impression"},"onVisibleImpression":{"action":"visible_impression"},"frameUI":{"container":{"style":{"size":{"width":200,"height":120}}}},"elements":[{"type":"text","text":"Retained $page"}]}}]}]}]""")
+            JSONArray("""[{"payload":[{"campaignId":"retained","experienceId":"e","variationId":"v","decisionId":"d","contents":[{"contentId":"same-content","contentType":"native","deliveryMethod":"inline","events":[{"type":"impression","urls":["${server.url}/impression"]},{"type":"visible_impression","urls":["${server.url}/visible"]}],"variables":{"onImpression":{"action":"impression"},"onVisibleImpression":{"action":"visible_impression"},"frameUI":{"container":{"style":{"size":{"width":200,"height":120}}}},"elements":[{"type":"text","text":"Retained $page"}]}}]}]}]""").also { data ->
+                if (grid) {
+                    val content = data.getJSONObject(0).getJSONArray("payload").getJSONObject(0).getJSONArray("contents").getJSONObject(0)
+                    val variables = content.getJSONObject("variables")
+                    variables.getJSONObject("frameUI").getJSONObject("container").getJSONObject("style").getJSONObject("size").put("height", 300)
+                    variables.getJSONArray("elements").put(org.json.JSONObject().put("type", "products-container")
+                        .put("style", org.json.JSONObject().put("productContainerType", "grid")))
+                    content.put("products", org.json.JSONObject().put("strategyId", "local").put("fallback", false)
+                        .put("slots", JSONArray().also { slots -> repeat(2) { index ->
+                            slots.put(org.json.JSONObject().put("strId", index + 1).put("fallback", false).put("item", org.json.JSONObject()))
+                        } }))
+                }
+            }
         }
-        GravitySDK.initialize(InstrumentationRegistry.getInstrumentation().targetContext, "local-key", "local-section", { events += it })
+        GravitySDK.initialize(InstrumentationRegistry.getInstrumentation().targetContext, "local-key", "local-section", { events += it },
+            productViewBuilder = if (grid) object : ai.gravityfield.gravity_sdk.ui.product_view_builder.ProductViewBuilder {
+                @androidx.compose.runtime.Composable override fun Build(slot: Slot, content: CampaignContent, campaign: ai.gravityfield.gravity_sdk.network.Campaign) {
+                    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) { androidx.compose.material3.Text("Retained product ${slot.strId}") }
+                }
+            } else null)
         val sdk = GravitySDK.instance
         sdk.setOptions(null, null, server.url); sdk.setUser("owner", "session")
         var originalRotation = 0
@@ -105,6 +126,7 @@ class InlineRecreationTest {
                     server.recorded.count { it.path == "/impression" } == 1 &&
                     server.recorded.count { it.path == "/visible" } == 1
             }
+            if (grid) compose.waitUntil(5000) { events.count { it is ProductImpressionEvent } == 2 }
             val requests = server.recorded.count { it.path.endsWith("/choose") }
             if (finishInstead) {
                 scenario.close()
@@ -130,6 +152,13 @@ class InlineRecreationTest {
             compose.waitForIdle()
             assertEquals("A recreated showing must not request again", requests, server.recorded.count { it.path.endsWith("/choose") })
             assertEquals("A recreated showing must not count again", copies, impressions())
+            if (grid) {
+                compose.mainClock.advanceTimeBy(1500)
+                Thread.sleep(1200)
+                compose.waitForIdle()
+                assertEquals(2, events.count { it is ProductImpressionEvent })
+                return
+            }
             if (list) {
                 assertEquals(1, events.count { it is ContentVisibleImpressionEvent })
                 assertEquals(1, server.recorded.count { it.path == "/impression" })

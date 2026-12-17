@@ -172,7 +172,7 @@ class ProductsGridParityTest {
         }
     }
 
-    @Test fun onlyIdentifiedSlotsNotifyAndViewportMustExposeAtLeastHalfTheCell() {
+    @Test fun allSlotsNotifyAndViewportMustExposeAtLeastHalfTheCell() {
         initialize()
         var height by mutableIntStateOf(45)
         val content = content(listOf(
@@ -196,7 +196,7 @@ class ProductsGridParityTest {
             impressions.contains("slot-2")
         }
         assertTrue("Impression must arrive within the same five-second virtual budget", rule.mainClock.currentTime - visibleAt <= 5000)
-        rule.runOnIdle { assertEquals(listOf("slot-2"), impressions.toList()) }
+        rule.runOnIdle { assertEquals(2, impressions.size); assertTrue(impressions.contains(null)); assertTrue(impressions.contains("slot-2")) }
     }
 
     @Test fun embeddedViewUsesWindowPositionAndNativeAncestorClipping() {

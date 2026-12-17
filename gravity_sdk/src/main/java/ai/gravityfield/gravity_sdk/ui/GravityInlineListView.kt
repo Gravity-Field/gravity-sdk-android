@@ -329,10 +329,12 @@ private fun ItemListView(
     ) {
         items(items.size) { index ->
             val item = items[index]
+            CompositionLocalProvider(LocalPresentationAnalytics provides cardImpressions.productAnalytics("$index:${item.content.contentId}")) {
             InlineListCardImpressions(cardImpressions, "$index:${item.content.contentId}",
                 onImpression = { if (listEventConfigured(item.content, item.content.variables?.onImpression)) ContentEventService.instance.sendContentImpression(item.content, item.campaign) },
                 onVisible = { if (listEventConfigured(item.content, item.content.variables?.onVisibleImpression)) ContentEventService.instance.sendInlineListVisibleImpression(item.content, item.campaign) }) {
                 ItemView(item)
+            }
             }
         }
     }

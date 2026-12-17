@@ -1,0 +1,147 @@
+package ai.gravityfield.gravity_sdk
+
+import ai.gravityfield.gravity_sdk.models.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(Parameterized::class)
+class InlineLifecycleMatrixTest(private val host: String, private val first: String, private val event: String) {
+    companion object {
+        @JvmStatic @Parameterized.Parameters(name = "{0}_{1}_{2}") fun cases() =
+            listOf("compose", "view", "list").flatMap { h ->
+                listOf("success", "failure", "in_flight", "empty").flatMap { f ->
+                    listOf("recreation", "recreation_user", "user_recomposition", "page").map { e -> arrayOf(h, f, e) }
+                }
+            }
+    }
+    @get:Rule val compose = createEmptyComposeRule()
+    @get:Rule val configuration = SdkConfigurationRule()
+    private data class Counts(val choose: Int, val impression: Int, val visible: Int, val product: Int)
+
+    /** Explicit contract for every cell; baseline differences are intentional earlier fixes. */
+    private fun expected(main: Boolean): Counts {
+        val initiallyShown = first == "success"
+        val active = first == "in_flight"
+        var choose = 1
+        var showings = if (initiallyShown) 1 else 0
+        when (event) {
+            "recreation" -> {
+                val reload = active || (host == "compose" && (main || first == "failure"))
+                if (reload) { choose++; showings++ }
+            }
+            "recreation_user" -> {
+                choose += if (active || (host == "compose" && (main || first == "failure"))) 2 else 1
+                showings++
+            }
+            "user_recomposition" -> if (active) { choose++; showings++ }
+            "page" -> if (host != "compose" || !main) { choose++; showings++ }
+                else if (active) showings++
+        }
+        // View remounts re-report cached content on main; list has no content hooks on main.
+        val remountedSuccess = main && initiallyShown && event == "recreation" && host != "compose"
+        val impression = if (main && host == "list") 0 else if (main && host == "view" && initiallyShown && event == "page") 1 else showings + if (remountedSuccess) 1 else 0
+        val product = (showings + if (remountedSuccess) 1 else 0) * 2
+        return Counts(choose, impression, if (!main && host == "list") showings else 0, product)
+    }
+
+    @Test fun acceptedLoadsAndAllImpressionsFollowTheLifecycleTable() {
+        awaitInlinePortrait(compose)
+        val main = InstrumentationRegistry.getArguments().getString("inlineBaseline") == "true"
+        val wanted = expected(main)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val events = CopyOnWriteArrayList<TrackingEvent>()
+        val server = RecordingServer().also { it.start() }
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        server.disconnectChoose = first == "failure"
+        server.chooseResponder = { body ->
+            if (first == "in_flight" && server.recorded.count { it.path.endsWith("/choose") } == 1) {
+                firstEntered.countDown(); check(releaseFirst.await(15, TimeUnit.SECONDS))
+            }
+            val user = body.getJSONObject("user").optString("custom")
+            val page = body.getJSONObject("ctx").optString("location")
+            if (first == "empty" && server.recorded.count { it.path.endsWith("/choose") } == 1) JSONArray()
+            else lifecycleResponse(server, "Lifecycle $user $page")
+        }
+        val gate = InlineLifecycleGate()
+        Dispatchers.setMain(gate)
+        var scenario: ActivityScenario<InlineLifecycleActivity>? = null
+        fun counts() = Counts(server.recorded.count { it.path.endsWith("/choose") },
+            events.count { it is ContentImpressionEvent }, events.count { it is ContentVisibleImpressionEvent }, events.count { it is ProductImpressionEvent })
+        fun settle() {
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(1500)
+            Thread.sleep(300) // Allow AndroidView measurement and the following pre-draw probe.
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(1500)
+            Thread.sleep(300)
+            compose.waitForIdle()
+        }
+        try {
+            instrumentation.runOnMainSync {
+                InlineLifecycleFixture.reset(host)
+                GravitySDK.instance.errorReportingEnabled = false
+                GravitySDK.initialize(instrumentation.targetContext, "lifecycle-local", "lifecycle-local", { events += it }, productViewBuilder = lifecycleProductBuilder)
+                GravitySDK.instance.setOptions(null, null, server.url)
+                GravitySDK.instance.setUser("first", "session")
+            }
+            if (first != "in_flight") gate.arm()
+            scenario = ActivityScenario.launch(InlineLifecycleActivity::class.java)
+            startInlineLifecycle(compose)
+            if (first == "in_flight") assertTrue(firstEntered.await(8, TimeUnit.SECONDS))
+            else {
+                gate.await(); gate.release(); gate.awaitApplied(); settle()
+                assertEquals(Counts(1, if (first == "success" && (!main || host != "list")) 1 else 0,
+                    if (first == "success" && !main && host == "list") 1 else 0, if (first == "success") 2 else 0), counts())
+            }
+            server.disconnectChoose = false
+            when (event) {
+                "recreation" -> { scenario.recreate(); releaseFirst.countDown() }
+                "recreation_user" -> {
+                    gate.arm(); scenario.recreate(); releaseFirst.countDown(); gate.await()
+                    instrumentation.runOnMainSync { GravitySDK.instance.setUser("second", "session") }
+                    gate.release()
+                }
+                "user_recomposition" -> {
+                    instrumentation.runOnMainSync {
+                        GravitySDK.instance.setUser("second", "session")
+                        InlineLifecycleFixture.tick.intValue++
+                    }
+                    releaseFirst.countDown()
+                }
+                "page" -> {
+                    instrumentation.runOnMainSync { InlineLifecycleFixture.page.value = InlineLifecycleFixture.originalPage().copy(location = "/changed") }
+                    releaseFirst.countDown()
+                }
+            }
+            settle()
+            android.util.Log.i("InlineMatrix", "$host|$first|$event main=$main expected=$wanted actual=${counts()}")
+            assertEquals("$host/$first/$event", wanted, counts())
+            // Wire hooks agree with callbacks; product slots have distinct URLs and real IDs.
+            compose.waitUntil(5000) {
+                server.recorded.count { it.path == "/impression" } == wanted.impression &&
+                    server.recorded.count { it.path.startsWith("/product/") } == wanted.product &&
+                    server.recorded.count { it.path == "/visible" } == wanted.visible
+            }
+        } finally {
+            gate.release(); releaseFirst.countDown(); scenario?.close()
+            instrumentation.runOnMainSync { GravitySDK.instance.dispose() }
+            Dispatchers.resetMain(); server.stop()
+        }
+    }
+}

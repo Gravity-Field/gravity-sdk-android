@@ -88,10 +88,10 @@ internal fun ProductsGrid(
                                 VisibilityDetector(
                                     once = true,
                                     observeViewportChanges = true,
-                                    visibilityKey = listOf(content.contentId, campaign, slot.slotId, index),
+                                    visibilityKey = listOf(content.contentId, campaign, presentationAnalytics, slot.slotId, index),
                                     onVisible = {
-                                        val slotId = slot.slotId
-                                        if (slotId != null && visibleProducts.add(slotId)) {
+                                        val identity = slot.slotId?.let { ProductImpressionIdentity.SlotId(it) } ?: ProductImpressionIdentity.Index(index)
+                                        if (visibleProducts.add(identity)) {
                                             ProductEventService.instance.sendProductVisibleImpression(slot, content, campaign)
                                         }
                                     },

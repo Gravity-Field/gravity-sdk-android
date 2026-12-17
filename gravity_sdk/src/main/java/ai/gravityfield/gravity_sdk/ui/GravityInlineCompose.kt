@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -122,6 +123,7 @@ private fun InlineComposePlacement(
             .then(modifier),
         contentAlignment = Alignment.Center,
     ) {
+        CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
         val payload = campaign?.payload?.firstOrNull()
         val content =
             payload?.contents?.filter { it.step != null }?.sortedBy { it.step }?.firstOrNull()
@@ -215,5 +217,6 @@ private fun InlineComposePlacement(
                 }
             }
         }
+    }
     }
 }

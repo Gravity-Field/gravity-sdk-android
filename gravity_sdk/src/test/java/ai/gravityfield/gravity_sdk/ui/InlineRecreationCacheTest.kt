@@ -16,6 +16,9 @@ class InlineRecreationCacheTest {
         assertTrue(entry.claimImpression())
         val restored = cache.entry("token", selection(), 1)
         assertSame(entry, restored)
+        assertSame(entry.productAnalytics, restored.productAnalytics)
+        assertSame(entry.listImpressions.productAnalytics("first"), restored.listImpressions.productAnalytics("first"))
+        assertNotSame(entry.listImpressions.productAnalytics("first"), restored.listImpressions.productAnalytics("second"))
         assertSame(response, restored.snapshot()!!.response)
         assertFalse(restored.claimImpression())
     }

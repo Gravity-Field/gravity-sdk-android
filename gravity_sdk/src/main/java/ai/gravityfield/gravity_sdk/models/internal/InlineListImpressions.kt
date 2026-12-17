@@ -4,6 +4,8 @@ package ai.gravityfield.gravity_sdk.models.internal
 internal class InlineListImpressions {
     private val impressions = mutableSetOf<String>()
     private val visible = mutableSetOf<String>()
+    private val products = mutableMapOf<String, ai.gravityfield.gravity_sdk.ui.PresentationAnalytics>()
+    @Synchronized fun productAnalytics(card: String) = products.getOrPut(card) { ai.gravityfield.gravity_sdk.ui.PresentationAnalytics() }
     @Synchronized fun frame(card: String): Boolean = impressions.add(card)
     @Synchronized fun visible(card: String, fraction: Double): Boolean =
         card in impressions && fraction.isFinite() && fraction >= 0.5 && visible.add(card)

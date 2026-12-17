@@ -37,13 +37,14 @@ class InAppScrollRestorationTest {
         GravitySDK.instance.errorReportingEnabled = true
     }
 
+    @Test fun gridMissingIdsRetainClaimsAcrossPhysicalRotation() = exercise(DeliveryMethod.FULL_SCREEN, false, rotate = true, missingIds = true)
     @Test fun physicalRotationKeepsGridScrollAndAnalytics() = exercise(DeliveryMethod.FULL_SCREEN, false, rotate = true)
     @Test fun fullscreenGridKeepsScrollAndAnalyticsAcrossRecreation() = exercise(DeliveryMethod.FULL_SCREEN, false)
     @Test fun modalGridKeepsScrollAndAnalyticsAcrossRecreation() = exercise(DeliveryMethod.MODAL, false)
     @Test fun sheetGridKeepsScrollAndAnalyticsAcrossRecreation() = exercise(DeliveryMethod.BOTTOM_SHEET, false)
     @Test fun productRowKeepsScrollAcrossRecreation() = exercise(DeliveryMethod.FULL_SCREEN, true)
 
-    private fun exercise(delivery: DeliveryMethod, row: Boolean, rotate: Boolean = false) {
+    private fun exercise(delivery: DeliveryMethod, row: Boolean, rotate: Boolean = false, missingIds: Boolean = false) {
         GravitySDK.instance.errorReportingEnabled = false
         rule.runOnUiThread {
             rule.activity.actionBar?.hide()
@@ -59,7 +60,7 @@ class InAppScrollRestorationTest {
             Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "products-container", "style" to mapOf(
                 "productContainerType" to if (row) "row" else "grid", "size" to mapOf("height" to 160),
                 "gridSettings" to mapOf("columns" to 2)))))),
-            Products("local", false, null, (1..24).map { Slot(emptyMap(), false, it, "slot-$it", null) }, null, null),
+            Products("local", false, null, (1..24).map { Slot(emptyMap(), false, it, if (missingIds && it <= 2) null else "slot-$it", null) }, null, null),
             null, null, null)
         rule.runOnUiThread {
             val method = GravitySDK::class.java.getDeclaredMethod("showBackendContent", Activity::class.java,
@@ -70,6 +71,7 @@ class InAppScrollRestorationTest {
         }
         rule.waitUntil(5000) { confirmed.get() == 1 }
         rule.mainClock.advanceTimeBy(1000)
+        if (missingIds) rule.waitUntil(5000) { events.count { it is ProductImpressionEvent && it.slot.slotId == null } == 2 }
         if (row) rule.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.ScrollToIndex)).performScrollToIndex(23)
         else rule.onNodeWithText("Cell 24").performScrollTo()
         rule.onNodeWithText("Cell 24").assertIsDisplayed()
@@ -98,6 +100,13 @@ class InAppScrollRestorationTest {
         assertEquals("Scroll offset is preserved for $delivery", before.coerceAtMost(maximum), after, 3f)
         assertEquals(1, events.count { it is ContentImpressionEvent })
         assertEquals(1, confirmed.get())
+        if (missingIds) {
+            rule.onNodeWithText("Cell 1").performScrollTo()
+            rule.mainClock.advanceTimeBy(1500)
+            Thread.sleep(1200)
+            rule.waitForIdle()
+            assertEquals(2, events.count { it is ProductImpressionEvent && it.slot.slotId == null })
+        }
         assertEquals(0, events.count { it is ContentCloseEvent })
         rule.runOnUiThread { GravitySDK.instance.dismissInApp("restore") }
         rule.waitUntil(5000) { events.count { it is ContentCloseEvent } == 1 }

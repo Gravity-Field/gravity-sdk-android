@@ -30,10 +30,16 @@ internal class InlineRecreationEntry internal constructor(val selection: InlineR
     private var impressed = false
     var impressionKey by mutableStateOf(Any())
         private set
+    var productAnalytics by mutableStateOf(PresentationAnalytics())
+        private set
     var listImpressions = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
     @Synchronized fun validFor(version: Long?) = !loaded || ownerVersion == version
     @Synchronized fun snapshot(): Snapshot? = if (loaded) Snapshot(response, ownerVersion) else null
     @Synchronized fun record(response: ContentResponse?, version: Long?) {
+        if (loaded && ownerVersion != version) {
+            impressed = false
+            productAnalytics = PresentationAnalytics()
+        }
         if (!loaded || ownerVersion != version || this.response !== response) {
             impressed = false
             impressionKey = Any()

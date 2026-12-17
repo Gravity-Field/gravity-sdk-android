@@ -8,8 +8,8 @@ import androidx.compose.runtime.compositionLocalOf
  */
 internal class PresentationAnalytics {
     private var impressionClaimed = false
-    private val gridProducts = mutableMapOf<String, MutableSet<String>>()
-    private val rowProducts = mutableMapOf<String, MutableSet<RowProductIdentity>>()
+    private val gridProducts = mutableMapOf<String, MutableSet<ProductImpressionIdentity>>()
+    private val rowProducts = mutableMapOf<String, MutableSet<ProductImpressionIdentity>>()
 
     /** True only for the first content impression of this presentation. */
     fun claimImpression(): Boolean {
@@ -19,10 +19,10 @@ internal class PresentationAnalytics {
     }
 
     /** Grid cells report once per presentation, across remounts. */
-    fun gridProducts(contentId: String): MutableSet<String> = gridProducts.getOrPut(contentId) { mutableSetOf() }
+    fun gridProducts(contentId: String): MutableSet<ProductImpressionIdentity> = gridProducts.getOrPut(contentId) { mutableSetOf() }
 
     /** Row cells, like grid cells, report once per slot ID and content in this presentation. */
-    fun rowProducts(contentId: String): MutableSet<RowProductIdentity> = rowProducts.getOrPut(contentId) { mutableSetOf() }
+    fun rowProducts(contentId: String): MutableSet<ProductImpressionIdentity> = rowProducts.getOrPut(contentId) { mutableSetOf() }
 
     /** A host remount retains this showing's content and product claims. */
     fun remounted() = Unit
@@ -30,7 +30,7 @@ internal class PresentationAnalytics {
 
 internal val LocalPresentationAnalytics = compositionLocalOf<PresentationAnalytics?> { null }
 
-internal sealed interface RowProductIdentity {
-    data class SlotId(val value: String) : RowProductIdentity
-    data class Index(val value: Int) : RowProductIdentity
+internal sealed interface ProductImpressionIdentity {
+    data class SlotId(val value: String) : ProductImpressionIdentity
+    data class Index(val value: Int) : ProductImpressionIdentity
 }
