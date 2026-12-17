@@ -19,8 +19,18 @@ internal class FormSession(val pageContext: PageContext) {
     var finishReason: String? = null
         private set
     var owner: Any? = null
+    private var acceptedSubmit = false
+    private var currentStepHasForms = false
+    private var stepGeneration = 0L
+    val protectsUnknownAction: Boolean get() = !acceptedSubmit || currentStepHasForms || isSubmitting
+    fun showStep(content: CampaignContent) {
+        currentStepHasForms = containsForms(content)
+        if (currentStepHasForms || content.deliveryMethod == DeliveryMethod.SNACK_BAR) acceptedSubmit = false
+        stepGeneration++
+    }
     fun edit(name: String, value: Any?) {
         if (isSubmitting || finished || name == "submitted") return
+        if (state[name] != value) acceptedSubmit = false
         state = state + (name to value)
     }
     fun visible(element: Element) = element.visibleWhen?.matches(state) ?: true
@@ -46,11 +56,17 @@ internal class FormSession(val pageContext: PageContext) {
         try {
             try { track() } catch (_: Exception) { report() }
             try { emit(event) } catch (_: Exception) { report() }
+            acceptedSubmit = true
             for (effect in effects) {
                 if (finished) break
                 when(effect.effect) {
                     "none" -> Unit
-                    "open_step" -> step(effect.step!!)
+                    "open_step" -> {
+                        val previousStep = stepGeneration
+                        step(effect.step!!)
+                        // A missing or rejected destination leaves the form editable.
+                        if (previousStep == stepGeneration) acceptedSubmit = false
+                    }
                     else -> {
                         if (finish("submitted")) {
                             close()
@@ -60,8 +76,8 @@ internal class FormSession(val pageContext: PageContext) {
                     }
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { report() }
+        } catch (e: kotlinx.coroutines.CancellationException) { acceptedSubmit = false; throw e }
+        catch (_: Exception) { acceptedSubmit = false; report() }
         finally { isSubmitting = false }
     }
     companion object {

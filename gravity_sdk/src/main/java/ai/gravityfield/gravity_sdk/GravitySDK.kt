@@ -1837,6 +1837,7 @@ class GravitySDK private constructor(
         val originalId = opening.formOriginalContentId ?: content.contentId
         val variation = campaign.payload.firstOrNull { v -> v.contents.any { it.contentId == originalId } }
         return FormBinding(session,content,campaign,opening,opening.formIdentity!!,variation).also {
+            session.showStep(content)
             session.owner = it.token
             formBindings += it
         }
@@ -2179,6 +2180,7 @@ class GravitySDK private constructor(
         registerOpening(opening)
         val template = content.templateSystemName
         if (template == null || template == TemplateSystemName.UNKNOWN) return
+        opening.formSession?.showStep(content)
 
         // Apply accessibility's recommendation once for the whole showing, including remounts.
         var recommendedDurationMillis: Long? = null
@@ -2327,7 +2329,12 @@ class GravitySDK private constructor(
             return
         }
         if (action == Action.UNKNOWN) {
-            if (form == null && onClickModel.closeOnClick) dismissCallback?.invoke()
+            if (onClickModel.closeOnClick && (form == null ||
+                content.deliveryMethod in listOf(DeliveryMethod.MODAL,DeliveryMethod.BOTTOM_SHEET,DeliveryMethod.FULL_SCREEN) &&
+                !form.session.protectsUnknownAction)) {
+                form?.session?.finish("dismiss")
+                dismissCallback?.invoke()
+            }
             return
         }
 

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Allow unknown-action buttons to close form thank-you steps after submission.
 - Keep inline content across repeated initialization with the same key, section and user.
 - Honor closeOnClick for unknown actions and snackbar submit buttons, without duplicate tracking during dismissal.
 - Count grid products without slot IDs once per showing.
