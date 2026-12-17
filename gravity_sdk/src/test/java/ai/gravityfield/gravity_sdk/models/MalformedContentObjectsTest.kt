@@ -54,9 +54,11 @@ class MalformedContentObjectsTest(private val path: String, private val malforme
             mapOf("payload" to listOf(variation(listOf(content("before"), bad, content("after"))))),
             mapOf("payload" to listOf(variation(listOf(content("other"))))),
         )))
-        val expected = if (path.startsWith("items")) listOf("before", "bad", "after") else listOf("before", "after")
+        val preservesContent = path.startsWith("items") || path == "events.0" || (path == "events" && malformed is List<*>)
+        val expected = if (preservesContent) listOf("before", "bad", "after") else listOf("before", "after")
         assertEquals(expected, response.data[0].payload[0].contents.map { it.contentId })
         if (path.startsWith("items")) assertEquals(emptyList<Item>(), response.data[0].payload[0].contents[1].items)
+        if (preservesContent && path.startsWith("events")) assertEquals(emptyList<Event>(), response.data[0].payload[0].contents[1].events)
         assertEquals(listOf("other"), response.data[1].payload[0].contents.map { it.contentId })
     }
 }

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Skip malformed tracking entries while keeping valid content and events.
 - Retry temporary failures when sending engagement events.
 - Keep the original address and credentials for waiting visits.
 - Keep loaded inline content and impressions through Activity recreation.

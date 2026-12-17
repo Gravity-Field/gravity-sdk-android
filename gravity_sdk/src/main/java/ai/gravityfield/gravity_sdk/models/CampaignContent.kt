@@ -41,11 +41,7 @@ data class CampaignContent(
                     }
                 },
                 custom = if (json["custom"] != null) CustomModel.fromJson(json["custom"] as Map<String, Any?>) else null,
-                events = if (json["events"] != null) (json["events"] as List<Map<String, Any?>>).map {
-                    Event.fromJson(
-                        it
-                    )
-                } else null
+                events = parseEventEntries(json["events"], Event::fromJson)
             ).also { content ->
                 if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) {
                     content.variables?.frameUI?.invalidSnackbarDurationType?.let { type ->

@@ -45,7 +45,7 @@ data class Event(
         fun fromJson(json: Map<String, Any?>): Event {
             return Event(
                 type = Action.fromString(json["type"] as String),
-                urls = json["urls"] as List<String>
+                urls = eventUrls(json)
             )
         }
     }
@@ -76,8 +76,29 @@ data class ProductEvent(
         fun fromJson(json: Map<String, Any?>): ProductEvent {
             return ProductEvent(
                 type = ProductAction.fromString(json["type"] as String),
-                urls = json["urls"] as List<String>
+                urls = eventUrls(json)
             )
+        }
+    }
+}
+
+private fun eventUrls(json: Map<String, Any?>): List<String> {
+    val urls = json["urls"] as List<*>
+    require(urls.all { it is String })
+    return urls.map { it as String }
+}
+
+/** A malformed tracking entry does not invalidate its content or product. */
+internal fun <T> parseEventEntries(value: Any?, parse: (Map<String, Any?>) -> T): List<T>? {
+    if (value == null) return null
+    val entries = value as List<*>
+    return entries.mapNotNull { entry ->
+        try {
+            @Suppress("UNCHECKED_CAST")
+            parse(entry as Map<String, Any?>)
+        } catch (_: Exception) {
+            ai.gravityfield.gravity_sdk.utils.Logger.w("Response", "Skipping malformed event entry")
+            null
         }
     }
 }

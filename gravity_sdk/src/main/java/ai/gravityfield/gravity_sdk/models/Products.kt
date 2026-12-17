@@ -47,11 +47,7 @@ data class Slot(
                 fallback = json["fallback"] as Boolean,
                 strId = (json["strId"] as Number).toInt(),
                 slotId = json["slotId"] as? String,
-                events = (json["events"] as? List<Map<String, Any?>>)?.map {
-                    ProductEvent.fromJson(
-                        it
-                    )
-                }
+                events = parseEventEntries(json["events"] as? List<*>, ProductEvent::fromJson)
             )
         }
     }
