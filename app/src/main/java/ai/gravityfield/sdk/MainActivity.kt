@@ -1,6 +1,7 @@
 package ai.gravityfield.sdk
 
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.ProductFilter
 import ai.gravityfield.gravity_sdk.models.CampaignContent
 import ai.gravityfield.gravity_sdk.models.CancelEvent
 import ai.gravityfield.gravity_sdk.models.ContentImpressionEngagement
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity() {
             section = BuildConfig.GRAVITY_DEMO_SECTION,
             gravityEventCallback = ::handleTrackingEvent,
             productViewBuilder = ReviewPromptCoordinator.integration.productViewBuilder,
-            productFilter = ::checkSlotValid,
+            productFilter = initializationProductFilter,
             logLevel = LogLevel.DEBUG,
             inAppPreparation = ReviewPromptCoordinator.integration.preparation(),
         )
@@ -282,8 +283,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkSlotValid(slot: Slot): Boolean {
-        return /*slot.item.price != "82990"*/ true
+    private val initializationProductFilter: ProductFilter
+        get() = stableProductFilter
+
+    private companion object {
+        val stableProductFilter: ProductFilter = ::checkSlotValid
+
+        private fun checkSlotValid(slot: Slot): Boolean {
+            return /*slot.item.price != "82990"*/ true
+        }
     }
 
     private fun handleTrackingEvent(event: TrackingEvent) {
