@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Keep the original address and credentials for waiting visits.
 - Keep loaded inline content and impressions through Activity recreation.
 - Report impressions when inline content changes after initialization.
 - Track each inline list card once per loaded list.

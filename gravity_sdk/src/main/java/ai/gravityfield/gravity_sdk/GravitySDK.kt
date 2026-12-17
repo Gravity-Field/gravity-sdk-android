@@ -810,10 +810,11 @@ class GravitySDK private constructor(
         requireInitialized()
         AnchorRegistry.screenChanged(pageContext.location)
         val (request, currentUser, revision, startedAtMillis) = automaticRequest(pageContext, true)
+        val configuration = repository.visitConfiguration(section, apiKey)
         ioScope.launch {
             try {
                 val campaignIdsResponse =
-                    repository.visit(pageContext, SdkConfiguration.snapshot.options, currentUser) ?: return@launch
+                    repository.visit(pageContext, SdkConfiguration.snapshot.options, currentUser, configuration) ?: return@launch
                 handleCampaignIdsResponse(campaignIdsResponse, pageContext, activityContext, request, currentUser, revision, startedAtMillis)
             } catch (e: CancellationException) {
                 throw e
@@ -859,7 +860,7 @@ class GravitySDK private constructor(
      */
     suspend fun trackViewNoShow(pageContext: PageContext): GravityDataResponse<ContentResponse>? =
         fetchAfterTracking(pageContext) { snapshot ->
-            repository.visit(pageContext, snapshot.config.options, snapshot.identity)
+            repository.visit(pageContext, snapshot.config.options, snapshot.identity, snapshot.visitConfiguration)
         }
 
     /** Same as [trackViewNoShow], tracking [events] instead of a visit. */
@@ -879,6 +880,7 @@ class GravitySDK private constructor(
         val identity: SessionManager.Request,
         val config: SdkConfigurationSnapshot,
         val eventDelivery: EventSubmission?,
+        val visitConfiguration: GravityRepository.VisitConfiguration,
     )
 
     private fun isHeadlessCurrent(request: HeadlessRequest): Boolean = presentationGate.scoped {
@@ -895,7 +897,7 @@ class GravitySDK private constructor(
         val snapshot = presentationGate.scoped {
             val config = SdkConfiguration.snapshot
             HeadlessRequest(headlessGeneration, System.nanoTime(),
-                sessions.snapshot(), config, repository.prepareEventDelivery())
+                sessions.snapshot(), config, repository.prepareEventDelivery(), repository.visitConfiguration(section, apiKey))
         }
         return withContext(Dispatchers.IO + EventDeliveryContext(snapshot.eventDelivery)) {
             try {

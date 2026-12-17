@@ -201,15 +201,21 @@ internal class GravityRepository(
     private val baseUrl: String
         get() = endpoint()
 
+    internal data class VisitConfiguration(val section: String, val apiKey: String, val endpoint: String)
+
+    internal fun visitConfiguration(section: String = this.section(), apiKey: String = this.apiKey()) =
+        VisitConfiguration(section, apiKey, endpoint())
+
     suspend fun visit(
         pageContext: PageContext,
         options: Options,
         identity: SessionManager.Request,
+        configuration: VisitConfiguration = visitConfiguration(),
     ): CampaignIdsResponse? {
         return try {
             sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
                 val jsonBody = buildJsonObject {
-                    put("sec", json.encodeToJsonElement(section()))
+                    put("sec", json.encodeToJsonElement(configuration.section))
                     put("device", json.encodeToJsonElement(device()))
                     put("type", json.encodeToJsonElement("screenview"))
                     put("user", json.encodeToJsonElement(requestUser))
@@ -217,7 +223,8 @@ internal class GravityRepository(
                     put("options", json.encodeToJsonElement(options))
                 }
 
-                val data = client.post("$baseUrl$VISIT") {
+                val data = client.post("${configuration.endpoint}$VISIT") {
+                    header(HttpHeaders.Authorization, "Bearer ${configuration.apiKey}")
                     expectSuccess = true
                     setBody(jsonBody.toString())
                 }.body<String>()
@@ -246,10 +253,12 @@ internal class GravityRepository(
         val captured = coroutineContext[EventDeliveryContext]
         val eventDelivery = if (captured != null) captured.submission else prepareEventDelivery()
         if (eventDelivery != null) return eventWithQueue(events, raisedAt, pageContext, options, identity, eventDelivery)
+        val capturedSection = section()
+        val capturedKey = apiKey()
         return try {
             sessions.execute(identity, { it.user }, deliverAlways = true) { requestUser ->
                 val jsonBody = buildJsonObject {
-                    put("sec", json.encodeToJsonElement(section()))
+                    put("sec", json.encodeToJsonElement(capturedSection))
                     put("device", json.encodeToJsonElement(device()))
                     put("data", encodeEvents(json, events, raisedAt))
                     put("user", json.encodeToJsonElement(requestUser))
@@ -258,6 +267,7 @@ internal class GravityRepository(
                 }
 
                 val data = client.post("$baseUrl$EVENT") {
+                    header(HttpHeaders.Authorization, "Bearer $capturedKey")
                     expectSuccess = true
                     setBody(jsonBody)
                 }.body<String>()
