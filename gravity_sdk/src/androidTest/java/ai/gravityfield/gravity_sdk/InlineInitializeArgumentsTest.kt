@@ -75,7 +75,7 @@ class InlineInitializeArgumentsTest(private val host: String, private val change
             val initialProducts = if (change == "filter") 1 else 2
             waitFor(ContentImpressionEvent::class.java, 1)
             waitFor(ProductImpressionEvent::class.java, initialProducts)
-            if (host == "list") waitFor(ContentVisibleImpressionEvent::class.java, 1)
+            waitFor(ContentVisibleImpressionEvent::class.java, 1)
             compose.waitUntil(5000) { server.recorded.count { it.path.startsWith("/product/") } == initialProducts }
             when (change) {
                 "set_user" -> instrumentation.runOnMainSync { GravitySDK.instance.setUser("second", "session") }
@@ -96,10 +96,12 @@ class InlineInitializeArgumentsTest(private val host: String, private val change
                 compose.mainClock.advanceTimeBy(1500); Thread.sleep(300); compose.waitForIdle()
             } else waitFor(ContentImpressionEvent::class.java, impressions)
             waitFor(ProductImpressionEvent::class.java, products)
-            if (host == "list") waitFor(ContentVisibleImpressionEvent::class.java, impressions)
-            assertEquals(impressions, count(ContentImpressionEvent::class.java))
-            assertEquals(if (host == "list") impressions else 0, count(ContentVisibleImpressionEvent::class.java))
-            assertEquals(if (retained) 1 else 2, (server.recorded + next.recorded).count { it.path.endsWith("/choose") })
+            waitFor(ContentVisibleImpressionEvent::class.java, impressions)
+            observeInlineBatch(compose) {
+                assertEquals(impressions, count(ContentImpressionEvent::class.java))
+                assertEquals(impressions, count(ContentVisibleImpressionEvent::class.java))
+                assertEquals(if (retained) 1 else 2, (server.recorded + next.recorded).count { it.path.endsWith("/choose") })
+            }
             if (change in listOf("builder", "filter", "anonymous")) {
                 compose.onNodeWithText("New 1").performClick()
                 compose.waitUntil(5000) { after.count { it is ProductClickEvent } == 1 }

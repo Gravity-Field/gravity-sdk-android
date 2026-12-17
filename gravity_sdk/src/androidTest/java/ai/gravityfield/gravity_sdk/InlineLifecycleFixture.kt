@@ -136,3 +136,15 @@ internal fun startInlineLifecycle(rule: androidx.compose.ui.test.junit4.ComposeT
     instrumentation.runOnMainSync { InlineLifecycleFixture.ready.value = true }
     rule.waitForIdle()
 }
+
+/** Observe stable counts for a full 500 ms visibility batch plus scheduling margin. */
+internal fun observeInlineBatch(rule: androidx.compose.ui.test.junit4.ComposeTestRule, assertStable: () -> Unit) {
+    rule.waitForIdle()
+    val deadline = android.os.SystemClock.uptimeMillis() + 750
+    rule.waitUntil(5000) {
+        assertStable()
+        android.os.SystemClock.uptimeMillis() >= deadline
+    }
+    rule.waitForIdle()
+    assertStable()
+}

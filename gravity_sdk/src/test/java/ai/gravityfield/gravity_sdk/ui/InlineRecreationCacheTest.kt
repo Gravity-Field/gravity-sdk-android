@@ -85,4 +85,24 @@ class InlineRecreationCacheTest {
         cache.remove("token", current)
         assertNotSame(current, cache.entry("token", selection(page.copy(location = "/new")), 1))
     }
+    @Test fun visibleClaimSurvivesRecreationAndEquivalentAcceptedResponse() {
+        val cache = InlineRecreationCache()
+        val entry = cache.entry("token", selection(), 1)
+        val response = ContentResponse(null, emptyList())
+        entry.record(response, 1)
+        val load = entry.singleVisibility
+        assertTrue(load.frame("root"))
+        assertFalse(load.visible("root", 0.49))
+        entry.record(response, 1)
+        val restored = cache.entry("token", selection(), 1)
+        assertSame(load, restored.singleVisibility)
+        assertTrue("An unseen retained showing still counts", restored.singleVisibility.visible("root", 0.5))
+        assertFalse(load.visible("root", 1.0))
+        entry.record(response, 1)
+        assertFalse(entry.singleVisibility.visible("root", 1.0))
+        entry.record(response.copy(), 1)
+        assertNotSame(load, entry.singleVisibility)
+        assertTrue(entry.singleVisibility.frame("root"))
+        assertTrue(entry.singleVisibility.visible("root", 1.0))
+    }
 }

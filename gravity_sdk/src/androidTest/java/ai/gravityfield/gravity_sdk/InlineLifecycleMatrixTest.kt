@@ -60,7 +60,7 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
         val remountedSuccess = main && initiallyShown && event == "recreation" && host != "compose"
         val impression = if (main && host == "list") 0 else if (main && host == "view" && initiallyShown && event == "page") 1 else showings + if (remountedSuccess) 1 else 0
         val product = (showings + if (remountedSuccess) 1 else 0) * 2
-        return Counts(choose, impression, if (!main && host == "list") showings else 0, product)
+        return Counts(choose, impression, if (!main) showings else 0, product)
     }
 
     @Test fun acceptedLoadsAndAllImpressionsFollowTheLifecycleTable() {
@@ -87,14 +87,24 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
         var scenario: ActivityScenario<InlineLifecycleActivity>? = null
         fun counts() = Counts(server.recorded.count { it.path.endsWith("/choose") },
             events.count { it is ContentImpressionEvent }, events.count { it is ContentVisibleImpressionEvent }, events.count { it is ProductImpressionEvent })
-        fun settle() {
+        fun wireCounts() = listOf(
+            server.recorded.count { it.path == "/impression" },
+            server.recorded.count { it.path == "/visible" },
+            server.recorded.count { it.path.startsWith("/product/") },
+        )
+        fun settle(expected: Counts) {
             compose.waitForIdle()
             compose.mainClock.advanceTimeBy(1500)
-            Thread.sleep(300) // Allow AndroidView measurement and the following pre-draw probe.
-            compose.waitForIdle()
-            compose.mainClock.advanceTimeBy(1500)
-            Thread.sleep(300)
-            compose.waitForIdle()
+            val hooks = listOf(expected.impression, expected.visible, expected.product)
+            compose.waitUntil(10000) {
+                compose.mainClock.advanceTimeBy(100)
+                counts() == expected && wireCounts() == hooks
+            }
+            // A retained or empty showing must not pass before a pending batch can fire.
+            observeInlineBatch(compose) {
+                assertEquals("$host/$first/$event callbacks", expected, counts())
+                assertEquals("$host/$first/$event tracking requests", hooks, wireCounts())
+            }
         }
         try {
             instrumentation.runOnMainSync {
@@ -109,9 +119,11 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
             startInlineLifecycle(compose)
             if (first == "in_flight") assertTrue(firstEntered.await(8, TimeUnit.SECONDS))
             else {
-                gate.await(); gate.release(); gate.awaitApplied(); settle()
-                assertEquals(Counts(1, if (first == "success" && (!main || host != "list")) 1 else 0,
-                    if (first == "success" && !main && host == "list") 1 else 0, if (first == "success") 2 else 0), counts())
+                gate.await(); gate.release(); gate.awaitApplied()
+                val initial = Counts(1, if (first == "success" && (!main || host != "list")) 1 else 0,
+                    if (first == "success" && !main) 1 else 0, if (first == "success") 2 else 0)
+                settle(initial)
+                assertEquals(initial, counts())
             }
             server.disconnectChoose = false
             if (event.startsWith("initialize")) {
@@ -145,7 +157,7 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
                     releaseFirst.countDown()
                 }
             }
-            settle()
+            settle(wanted)
             android.util.Log.i("InlineMatrix", "$host|$first|$event main=$main expected=$wanted actual=${counts()}")
             assertEquals("$host/$first/$event", wanted, counts())
             if (event.startsWith("initialize") && (event != "initialize_same" || first !in listOf("success", "empty"))) {

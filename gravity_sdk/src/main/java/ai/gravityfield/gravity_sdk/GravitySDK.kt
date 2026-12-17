@@ -1759,7 +1759,13 @@ class GravitySDK private constructor(
         cache: InlineViewCache,
         identity: SessionManager.Request,
     ) = presentationGate.scoped {
-        if (sessions.isCurrent(identity)) inlineViewCache.put(selector, pageContext, cache, identity.inlineIdentityVersion)
+        if (!sessions.isCurrent(identity)) return@scoped cache
+        val previous = inlineViewCache.get(selector, pageContext)
+        // Coalesced callers receiving the same response must adopt the same load ledger.
+        val accepted = if (cache.content != null && previous?.content === cache.content)
+            cache.copy(singleVisibility = previous.singleVisibility) else cache
+        inlineViewCache.put(selector, pageContext, accepted, identity.inlineIdentityVersion)
+        accepted
     }
 
     internal fun updateInlineViewScrollPosition(

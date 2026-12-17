@@ -148,6 +148,7 @@ private fun InlineComposePlacement(
                     if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign!!)
                 }
 
+                InlineVisibleImpression(recreation, content, campaign!!) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -210,6 +211,7 @@ private fun InlineComposePlacement(
                             }
                         )
                     }
+                }
                 }
             }
         }

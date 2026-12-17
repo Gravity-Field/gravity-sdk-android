@@ -7,6 +7,7 @@ internal data class InlineViewCache(
     val content: ContentResponse? = null,
     val scrollPosition: ScrollPosition? = null,
     val listImpressions: InlineListImpressions = InlineListImpressions(),
+    val singleVisibility: InlineListImpressions = InlineListImpressions(),
 )
 
 internal data class InlineViewCacheKey(

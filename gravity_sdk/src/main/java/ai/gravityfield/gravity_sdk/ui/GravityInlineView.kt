@@ -180,25 +180,29 @@ private fun GravityView(
             request = scope.launch(Dispatchers.IO) {
                 val sdk = GravitySDK.awaitInitializedInstance()
                 var loadedVersion: Long? = null
+                var visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
                 sdk.loadInlineContent(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
+                        visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
                         loadedVersion = identity.inlineIdentityVersion
                         val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
                         val cache = if (rules == null && GravitySDK.instance === sdk) sdk.getInlineViewCache(selector, it) else null
                         if (saved != null) {
+                            visibility = recreation.singleVisibility
                             saved.response
                         } else if (cache != null) {
+                            visibility = cache.singleVisibility
                             cache.content
                         } else {
                             withContext(Dispatchers.Main) { isLoading = true }
                             val response = sdk.getContentBySelector(selector, it, rules)
-                            if (rules == null) sdk.putInlineViewCache(selector, it, InlineViewCache(response), identity)
+                            if (rules == null) visibility = sdk.putInlineViewCache(selector, it, InlineViewCache(response, singleVisibility = visibility), identity).singleVisibility
                             response
                         }
                     },
                     loaded = { contentResponse ->
-                        recreation.record(contentResponse, loadedVersion)
+                        recreation.record(contentResponse, loadedVersion, visibility)
                         val campaign = contentResponse?.data?.firstOrNull()
                         val content = campaign.inlineRootContent()
                         val height = content?.variables?.frameUI?.container?.style?.size?.height
@@ -276,6 +280,7 @@ private fun GravityView(
                     if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign)
                 }
 
+                InlineVisibleImpression(recreation, content, campaign) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -351,6 +356,7 @@ private fun GravityView(
                             )
                         }
                     }
+                }
                 }
             }
         }

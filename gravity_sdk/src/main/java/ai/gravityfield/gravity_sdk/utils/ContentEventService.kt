@@ -58,6 +58,22 @@ internal class ContentEventService private constructor() {
         trackEngagement(onImpression, content, sdk.apiKey)
     }
 
+    /** Inline callbacks require an explicit known hook and a matching event, as on Flutter. */
+    fun sendInlineVisibleImpression(content: CampaignContent, campaign: Campaign) {
+        val hook = content.variables?.onVisibleImpression ?: return
+        if (hook.action == Action.UNKNOWN || content.events?.any { it.type == hook.action } != true) return
+        val sdk = GravitySDK.instance
+        trackEngagement(hook, content, sdk.apiKey)
+        val callback = when (hook.action) {
+            Action.LOAD -> ContentLoadEvent(content, campaign)
+            Action.IMPRESSION -> ContentImpressionEvent(content, campaign)
+            Action.VISIBLE_IMPRESSION -> ContentVisibleImpressionEvent(content, campaign)
+            Action.CLOSE -> ContentCloseEvent(content, campaign)
+            else -> null
+        }
+        callback?.let { sdk.callbackTrackingEvent(it) }
+    }
+
     fun sendContentImpression(
         content: CampaignContent,
         campaign: Campaign,

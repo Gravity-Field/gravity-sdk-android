@@ -60,7 +60,7 @@ class InlineFailedLoadRecoveryTest(private val host: String, private val failure
             compose.waitUntil(8000) { events.count { it is ContentLoadEvent } == 1 }
             val baseline = InstrumentationRegistry.getArguments().getString("inlineBaseline") == "true"
             val impression = if (baseline && host == "list") 0 else 1
-            val visible = if (!baseline && host == "list") 1 else 0
+            val visible = if (!baseline) 1 else 0
             compose.waitUntil(8000) { events.count { it is ContentImpressionEvent } == impression && events.count { it is ContentVisibleImpressionEvent } == visible }
             compose.mainClock.advanceTimeBy(1500)
             compose.waitUntil(8000) { events.count { it is ProductImpressionEvent } == 2 }
