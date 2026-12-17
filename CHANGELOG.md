@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Preserve in-app scroll positions and web content through rotation.
 - Reload inline Compose content when the page context changes.
 - Skip malformed tracking entries while keeping valid content and events.
 - Retry temporary failures when sending engagement events.

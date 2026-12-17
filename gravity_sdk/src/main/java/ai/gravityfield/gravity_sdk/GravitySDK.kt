@@ -116,7 +116,6 @@ import android.view.ViewGroup.LayoutParams
 import android.view.ViewGroup.MarginLayoutParams
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.compose.BackHandler
-import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -129,7 +128,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
+import ai.gravityfield.gravity_sdk.ui.rememberPresentationSheetState
+import ai.gravityfield.gravity_sdk.ui.InAppPresentationState
+import ai.gravityfield.gravity_sdk.ui.LocalInAppPresentationState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -153,12 +154,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.findViewTreeLifecycleOwner
-import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import java.io.File
 import java.lang.ref.WeakReference
@@ -2054,7 +2052,7 @@ class GravitySDK private constructor(
             onAbandoned = { presentationGate.closed(content.contentId) },
             onBackground = { opening.background { presentation.close() } },
         ) {
-            val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val state = rememberPresentationSheetState()
             val topInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
             val scope = rememberCoroutineScope()
             requestClose = { complete ->
@@ -2471,6 +2469,7 @@ class GravitySDK private constructor(
         var gateAttached = false
         // Per showing, not per Activity: a configuration recreation remounts the same presentation.
         val analytics = PresentationAnalytics()
+        val presentationState = InAppPresentationState()
         val handler = Handler(Looper.getMainLooper())
         var mountGeneration = 0
         var currentRemovalState: OverlayRemovalState? = null
@@ -2490,6 +2489,7 @@ class GravitySDK private constructor(
             stopRecreation()
             watcher?.let { application?.unregisterActivityLifecycleCallbacks(it) }
             watcher = null
+            presentationState.release()
             host.recreating = false
             form?.let { it.removed = true; formBindings.remove(it) }
             if (gateAttached && sessions.isCurrent(ownerIdentity)) trackedContentId?.let { presentationGate.detached(it) }
@@ -2510,7 +2510,10 @@ class GravitySDK private constructor(
             host.moveTo(activity)
             val removalState = OverlayRemovalState(activity)
             currentRemovalState = removalState
-            if (mountId > 1) analytics.remounted()
+            if (mountId > 1) {
+                presentationState.capture()
+                analytics.remounted()
+            }
             val view = ComposeView(activity).apply {
                 tag = GRAVITY_OVERLAY_TAG
                 setContent {
@@ -2525,18 +2528,17 @@ class GravitySDK private constructor(
                         LocalFormOwner provides form?.token,
                         LocalOverlayRemovalState provides removalState,
                         LocalPresentationAnalytics provides analytics,
+                        LocalInAppPresentationState provides presentationState,
                     ) {
                         content()
                     }
                 }
                 z = (decorView.children.maxOfOrNull { it.z } ?: 0f) + 1
-                // Android may preserve the decor across recreation with the destroyed Activity's
-                // owners. The new SDK composition must follow its current Activity instead.
-                val staleOwners = decorView.findViewTreeLifecycleOwner()?.lifecycle?.currentState == Lifecycle.State.DESTROYED
-                if (staleOwners || decorView.findViewTreeLifecycleOwner() == null) (activity as? LifecycleOwner)?.let { setViewTreeLifecycleOwner(it) }
-                if (staleOwners || decorView.findViewTreeSavedStateRegistryOwner() == null) (activity as? SavedStateRegistryOwner)?.let { setViewTreeSavedStateRegistryOwner(it) }
-                if (staleOwners || decorView.findViewTreeViewModelStoreOwner() == null) (activity as? ViewModelStoreOwner)?.let { setViewTreeViewModelStoreOwner(it) }
-                if (staleOwners || decorView.findViewTreeOnBackPressedDispatcherOwner() == null) (activity as? OnBackPressedDispatcherOwner)?.let { setViewTreeOnBackPressedDispatcherOwner(it) }
+                // Bind the SDK subtree to its current host even when Android preserves the decor.
+                (activity as? LifecycleOwner)?.let { setViewTreeLifecycleOwner(it) }
+                (activity as? SavedStateRegistryOwner)?.let { setViewTreeSavedStateRegistryOwner(it) }
+                (activity as? ViewModelStoreOwner)?.let { setViewTreeViewModelStoreOwner(it) }
+                (activity as? OnBackPressedDispatcherOwner)?.let { setViewTreeOnBackPressedDispatcherOwner(it) }
             }
             if (opening != null) {
                 val owner = activity as? LifecycleOwner

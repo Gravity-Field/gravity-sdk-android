@@ -70,6 +70,7 @@ internal fun ProductsRow(
             .clipToBounds()
     ) {
         LazyRow(
+            state = rememberPresentationRowState(element),
             modifier = Modifier
                 .fillMaxWidth()
                 .conditional(height != null) { fillMaxHeight() },

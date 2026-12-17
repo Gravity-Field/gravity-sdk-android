@@ -11,7 +11,6 @@ import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.LocalFormSession
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +36,7 @@ internal fun GravityModalContent(
     onClickCallback: (model: OnClickModel) -> Unit,
     item: Item?,
 ) {
-    val scrollState = rememberScrollState()
+    val scrollState = rememberPresentationScrollState()
     val hasForm = LocalFormSession.current != null
     val frameUi = content.variables?.frameUI
     val container = frameUi?.container

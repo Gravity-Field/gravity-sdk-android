@@ -3,7 +3,9 @@ package ai.gravityfield.gravity_sdk.ui.gravity_elements
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.Element
 import android.view.ViewGroup
-import android.webkit.WebView
+import ai.gravityfield.gravity_sdk.ui.LocalInAppPresentationState
+import ai.gravityfield.gravity_sdk.ui.PresentationWebView
+import androidx.compose.runtime.currentCompositeKeyHash
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -22,6 +24,8 @@ internal fun GravityWebview(
     val margin = style.margin
     val cornerRadius = style.cornerRadius?.dp ?: 0.0.dp
     val url = element.src ?: ""
+    val memory = LocalInAppPresentationState.current
+    val callSite = currentCompositeKeyHash
 
     Box(
         modifier = Modifier
@@ -38,16 +42,15 @@ internal fun GravityWebview(
     ) {
         AndroidView(
             factory = {
-                WebView(it).apply {
+                (memory?.webView(element, callSite, it) ?: PresentationWebView(it).also { view -> view.moveTo(it) }).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 }
             },
-            update = {
-                it.loadUrl(url)
-            },
+            onRelease = { if (memory == null) it.dispose() else it.detachHost() },
+            update = { it.loadSource(url) },
         )
     }
 }
