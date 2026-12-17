@@ -51,7 +51,7 @@ fun GravityInlineCompose(
     rules: List<RtRule>?,
 ) {
     // A new rules selection starts a fresh placement: the previous request, content and impression are dropped.
-    key(rules) {
+    key(selector, pageContext, rules) {
         InlineComposePlacement(modifier, selector, pageContext, loader, rules)
     }
 }
@@ -72,7 +72,7 @@ private fun InlineComposePlacement(
     loader: (@Composable () -> Unit)?,
     rules: List<RtRule>?,
 ) {
-    val recreation = rememberInlineRecreationState(selector, remember { pageContext }, rules)
+    val recreation = rememberInlineRecreationState(selector, pageContext, rules)
     var campaign by remember { mutableStateOf(recreation.snapshot()?.response?.data?.firstOrNull()) }
     var isLoading by remember { mutableStateOf(recreation.snapshot() == null) }
     val restoredContent = campaign?.payload?.firstOrNull()?.contents?.sortedBy { it.step }?.firstOrNull()

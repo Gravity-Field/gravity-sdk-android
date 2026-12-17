@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Reload inline Compose content when the page context changes.
 - Skip malformed tracking entries while keeping valid content and events.
 - Retry temporary failures when sending engagement events.
 - Keep the original address and credentials for waiting visits.
