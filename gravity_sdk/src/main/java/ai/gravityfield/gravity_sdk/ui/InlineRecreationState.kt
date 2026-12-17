@@ -27,7 +27,6 @@ internal class InlineRecreationEntry internal constructor(val selection: InlineR
     private var ownerVersion = version
     private var loaded = false
     private var response: ContentResponse? = null
-    private var impressed = false
     var impressionKey by mutableStateOf(Any())
         private set
     var productAnalytics by mutableStateOf(PresentationAnalytics())
@@ -39,21 +38,21 @@ internal class InlineRecreationEntry internal constructor(val selection: InlineR
     @Synchronized fun snapshot(): Snapshot? = if (loaded) Snapshot(response, ownerVersion) else null
     @Synchronized fun record(response: ContentResponse?, version: Long?, visibility: ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions? = null) {
         if (loaded && ownerVersion != version) {
-            impressed = false
             productAnalytics = PresentationAnalytics()
         }
         if (!loaded || ownerVersion != version || this.response !== response) {
-            impressed = false
             impressionKey = Any()
             singleVisibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
         }
-        if (visibility != null) singleVisibility = visibility
+        if (visibility != null) {
+            singleVisibility = visibility
+            productAnalytics = visibility.productAnalytics("single")
+        }
         this.response = response; ownerVersion = version; loaded = response != null
     }
     @Synchronized fun claimImpression(showing: Any = impressionKey): Boolean {
-        if (showing !== impressionKey || !loaded || impressed) return false
-        impressed = true
-        return true
+        if (showing !== impressionKey || !loaded) return false
+        return singleVisibility.claimOrdinaryImpression()
     }
 }
 

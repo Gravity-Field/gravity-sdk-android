@@ -22,6 +22,39 @@ class InlineRecreationCacheTest {
         assertSame(response, restored.snapshot()!!.response)
         assertFalse(restored.claimImpression())
     }
+    @Test fun cachedSingleLoadSharesOrdinaryAndProductClaimsAcrossEntries() {
+        val cache = InlineRecreationCache()
+        val first = cache.entry("first", selection(), 1)
+        val second = cache.entry("second", selection(), 1)
+        val response = ContentResponse(null, emptyList())
+        val load = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
+        first.record(response, 1, load)
+        assertTrue(first.claimImpression())
+        val seen = ProductImpressionIdentity.SlotId("seen")
+        first.productAnalytics.gridProducts("root").add(seen)
+        first.productAnalytics.rowProducts("root").add(seen)
+        second.record(response, 1, load)
+        assertFalse("A cached load already counted its ordinary impression", second.claimImpression())
+        assertSame(first.productAnalytics, second.productAnalytics)
+        assertFalse(second.productAnalytics.gridProducts("root").add(seen))
+        assertFalse(second.productAnalytics.rowProducts("root").add(seen))
+        val unseen = ProductImpressionIdentity.Index(1)
+        assertTrue(second.productAnalytics.gridProducts("root").add(unseen))
+        assertTrue(second.productAnalytics.rowProducts("root").add(unseen))
+        second.record(response.copy(), 1, ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions())
+        assertTrue(second.claimImpression())
+        assertTrue(second.productAnalytics.gridProducts("root").add(seen))
+        assertTrue(second.productAnalytics.rowProducts("root").add(seen))
+    }
+    @Test fun cachedSingleLoadWithUnsentOrdinaryImpressionCanStillClaimOnce() {
+        val cache = InlineRecreationCache()
+        val response = ContentResponse(null, emptyList())
+        val load = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
+        val first = cache.entry("first", selection(), 1).also { it.record(response, 1, load) }
+        val second = cache.entry("second", selection(), 1).also { it.record(response, 1, load) }
+        assertTrue(second.claimImpression())
+        assertFalse(first.claimImpression())
+    }
     @Test fun failedLookupIsNotAnAcceptedEmptyResponse() {
         val entry = InlineRecreationCache().entry("token", selection(), 1)
         entry.record(null, 1)

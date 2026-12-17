@@ -126,7 +126,7 @@ class InlineVisibilityRecoveryTest(private val host: String) {
     /** Two live placements of the same selector and context. */
     @Test fun twoPlacements() {
         InlineVisibilityRecoveryActivity.build = { a -> LinearLayout(a).apply { orientation = 1; addView(inline(a), lp()); addView(inline(a), lp()) } }
-        ActivityScenario.launch(InlineVisibilityRecoveryActivity::class.java).use { assertTrue(until { impressions() >= 2 }); Thread.sleep(2000); log("two"); assertEquals(if (host == "view") 1 else 2, visible()); if (host == "view") { assertEquals(1, chooses()); assertEquals(1, wire()); assertEquals(2, impressions()) } }
+        ActivityScenario.launch(InlineVisibilityRecoveryActivity::class.java).use { assertTrue(until { impressions() >= if (host == "view") 1 else 2 }); Thread.sleep(2000); log("two"); assertEquals(if (host == "view") 1 else 2, visible()); if (host == "view") { assertEquals(1, chooses()); assertEquals(1, wire()); assertEquals(1, impressions()) } }
     }
     /** RecyclerView/pager/back stack: a new placement instance restores the SDK cache, with no new load. */
     @Test fun newInstanceSameSelector() {
@@ -136,7 +136,7 @@ class InlineVisibilityRecoveryTest(private val host: String) {
             assertTrue(until { visible() == 1 }); log("instance1")
             repeat(2) { main { root.removeAllViews() }; Thread.sleep(400); main { root.addView(inline(root.context), FrameLayout.LayoutParams(-1, 300)) }; Thread.sleep(2000); log("instance again") }
             assertEquals("one visible impression per content load", chooses(), visible())
-            if (host == "view") { assertEquals(1, chooses()); assertEquals(1, wire()); assertEquals(3, impressions()) }
+            if (host == "view") { assertEquals(1, chooses()); assertEquals(1, wire()); assertEquals(1, impressions()) }
         }
     }
     /** Detach and reattach before and after counting; callbacks stop on an idle screen. */
