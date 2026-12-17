@@ -3,18 +3,19 @@ package ai.gravityfield.gravity_sdk.models.internal
 import ai.gravityfield.gravity_sdk.models.PageContext
 import java.util.concurrent.ConcurrentHashMap
 
-internal class InlineViewCacheStore {
+internal class InlineViewCacheStore(private val owner: () -> Long = { 0L }) {
 
-    private val cache = ConcurrentHashMap<InlineViewCacheKey, InlineViewCache>()
+    private class Entry(val value: InlineViewCache, val owner: Long)
+    private val cache = ConcurrentHashMap<InlineViewCacheKey, Entry>()
 
     fun clear() = cache.clear()
 
     fun get(selector: String, pageContext: PageContext): InlineViewCache? {
-        return cache[key(selector, pageContext)]
+        return cache[key(selector, pageContext)]?.takeIf { it.owner == owner() }?.value
     }
 
-    fun put(selector: String, pageContext: PageContext, value: InlineViewCache) {
-        cache[key(selector, pageContext)] = value
+    fun put(selector: String, pageContext: PageContext, value: InlineViewCache, version: Long = owner()) {
+        cache[key(selector, pageContext)] = Entry(value, version)
     }
 
     fun remove(selector: String, pageContext: PageContext) {
@@ -30,7 +31,8 @@ internal class InlineViewCacheStore {
         val key = key(selector, pageContext)
         while (true) {
             val current = cache[key] ?: return
-            if (cache.replace(key, current, current.copy(scrollPosition = scrollPosition))) return
+            if (current.owner != owner()) return
+            if (cache.replace(key, current, Entry(current.value.copy(scrollPosition = scrollPosition), current.owner))) return
         }
     }
 

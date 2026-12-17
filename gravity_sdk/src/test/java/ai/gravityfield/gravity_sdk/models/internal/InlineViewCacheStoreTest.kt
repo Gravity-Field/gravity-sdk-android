@@ -14,6 +14,27 @@ class InlineViewCacheStoreTest {
     private val page = PageContext(ContextType.HOMEPAGE, emptyList(), "home")
     private val store = InlineViewCacheStore()
 
+    @Test fun staleResponsesCannotBeReadByAnotherOwner() {
+        var owner = 1L
+        val scoped = InlineViewCacheStore { owner }
+        val value = InlineViewCache()
+        scoped.put("banner", page, value)
+        owner = 2
+        assertNull(scoped.get("banner", page))
+        scoped.put("banner", page, value, version = 1)
+        assertNull(scoped.get("banner", page))
+        scoped.put("banner", page, value, version = 2)
+        assertSame(value, scoped.get("banner", page))
+    }
+    @Test fun scrollingCannotChangeAnotherOwnersEntry() {
+        var owner = 1L
+        val scoped = InlineViewCacheStore { owner }
+        scoped.put("banner", page, InlineViewCache(scrollPosition = ScrollPosition(1, 10)))
+        owner = 2
+        scoped.updateScrollPosition("banner", page, ScrollPosition(3, 40))
+        owner = 1
+        assertEquals(ScrollPosition(1, 10), scoped.get("banner", page)?.scrollPosition)
+    }
     @Test
     fun `scroll update keeps the cached content`() {
         val content = ContentResponse(user = null, data = emptyList())

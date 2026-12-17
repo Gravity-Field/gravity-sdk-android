@@ -90,8 +90,8 @@ private fun InlineComposePlacement(
             var loadedVersion: Long? = null
             sdk.loadInlineContent(
                 load = { identity ->
-                    loadedVersion = identity.identityVersion
-                    val saved = recreation.snapshot()?.takeIf { it.version == identity.identityVersion }
+                    loadedVersion = identity.inlineIdentityVersion
+                    val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
                     if (saved != null) saved.response else sdk.getContentBySelector(selector, pageContext, rules)
                 },
                 loaded = { result ->

@@ -183,9 +183,9 @@ private fun GravityView(
                 sdk.loadInlineContent(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
-                        loadedVersion = identity.identityVersion
-                        val saved = recreation.snapshot()?.takeIf { it.version == identity.identityVersion }
-                        val cache = if (rules == null) sdk.getInlineViewCache(selector, it) else null
+                        loadedVersion = identity.inlineIdentityVersion
+                        val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
+                        val cache = if (rules == null && GravitySDK.instance === sdk) sdk.getInlineViewCache(selector, it) else null
                         if (saved != null) {
                             saved.response
                         } else if (cache != null) {

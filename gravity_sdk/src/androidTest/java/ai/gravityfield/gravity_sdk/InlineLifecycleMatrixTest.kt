@@ -25,9 +25,9 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
         @JvmStatic @Parameterized.Parameters(name = "{0}_{1}_{2}") fun cases() =
             listOf("compose", "view", "list").flatMap { h ->
                 listOf("success", "failure", "in_flight", "empty").flatMap { f ->
-                    listOf("recreation", "recreation_user", "user_recomposition", "page").map { e -> arrayOf(h, f, e) }
+                    listOf("recreation", "recreation_user", "user_recomposition", "page", "initialize_same", "initialize_key", "initialize_section", "initialize_user", "initialize_anonymous").map { e -> arrayOf(h, f, e) }
                 }
-            }
+            }.filter { InstrumentationRegistry.getArguments().getString("inlineInitializeOnly") != "true" || it[2].startsWith("initialize") }
     }
     @get:Rule val compose = createEmptyComposeRule()
     @get:Rule val configuration = SdkConfigurationRule()
@@ -39,6 +39,10 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
         val active = first == "in_flight"
         var choose = 1
         var showings = if (initiallyShown) 1 else 0
+        if (event.startsWith("initialize")) {
+            val retain = !main && event == "initialize_same" && first in listOf("success", "empty")
+            if (!retain) { choose++; showings++ }
+        }
         when (event) {
             "recreation" -> {
                 val reload = active || (host == "compose" && (main || first == "failure"))
@@ -110,6 +114,18 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
                     if (first == "success" && !main && host == "list") 1 else 0, if (first == "success") 2 else 0), counts())
             }
             server.disconnectChoose = false
+            if (event.startsWith("initialize")) {
+                InlineLifecycleFixture.initializeOnCreate = {
+                    GravitySDK.initialize(instrumentation.targetContext,
+                        if (event == "initialize_key") "lifecycle-next-key" else "lifecycle-local",
+                        if (event == "initialize_section") "lifecycle-next-section" else "lifecycle-local",
+                        { events += it }, productViewBuilder = lifecycleProductBuilder)
+                    GravitySDK.instance.setOptions(null, null, server.url)
+                    if (event != "initialize_anonymous") GravitySDK.instance.setUser(if (event == "initialize_user") "second" else "first", "session")
+                }
+                scenario.recreate()
+                releaseFirst.countDown()
+            }
             when (event) {
                 "recreation" -> { scenario.recreate(); releaseFirst.countDown() }
                 "recreation_user" -> {
@@ -132,6 +148,12 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
             settle()
             android.util.Log.i("InlineMatrix", "$host|$first|$event main=$main expected=$wanted actual=${counts()}")
             assertEquals("$host/$first/$event", wanted, counts())
+            if (event.startsWith("initialize") && (event != "initialize_same" || first !in listOf("success", "empty"))) {
+                val last = server.recorded.last { it.path.endsWith("/choose") }
+                assertEquals(if (event == "initialize_key") "Bearer lifecycle-next-key" else "Bearer lifecycle-local", last.headers["authorization"])
+                assertEquals(if (event == "initialize_section") "lifecycle-next-section" else "lifecycle-local", last.body.getString("sec"))
+                assertEquals(if (event == "initialize_anonymous") "" else if (event == "initialize_user") "second" else "first", last.body.getJSONObject("user").optString("custom"))
+            }
             // Wire hooks agree with callbacks; product slots have distinct URLs and real IDs.
             compose.waitUntil(5000) {
                 server.recorded.count { it.path == "/impression" } == wanted.impression &&
@@ -139,6 +161,7 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
                     server.recorded.count { it.path == "/visible" } == wanted.visible
             }
         } finally {
+            InlineLifecycleFixture.initializeOnCreate = null
             gate.release(); releaseFirst.countDown(); scenario?.close()
             instrumentation.runOnMainSync { GravitySDK.instance.dispose() }
             Dispatchers.resetMain(); server.stop()

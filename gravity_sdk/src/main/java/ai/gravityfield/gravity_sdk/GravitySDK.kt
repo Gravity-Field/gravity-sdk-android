@@ -279,8 +279,11 @@ class GravitySDK private constructor(
             chooseRepository.beginChooseInstanceReplacement()
             val previous = _instance
             val sdk: GravitySDK
+            val inlineScope = previous?.takeIf {
+                it.apiKey == apiKey && it.section == section && it.productFilter === productFilter
+            }?.inlineContentScope ?: Any()
             try {
-                GravityRepository.sessionManager.initialize()
+                GravityRepository.sessionManager.initialize(inlineScope)
                 previous?.invalidateForms()
                 previous?.presentationGate?.reset()
                 previous?.stopDeliveryRuntime()
@@ -295,6 +298,7 @@ class GravitySDK private constructor(
                     inAppPreparation,
                     context.applicationContext,
                 )
+                sdk.inlineContentScope = inlineScope
                 // Another key or section has its own queue: the old one stops until it comes back.
                 if (previous != null && previous.queueFileName != sdk.queueFileName) previous.stopEventQueueLoop()
                 _instance = sdk
@@ -655,8 +659,9 @@ class GravitySDK private constructor(
     private val contentEventService by lazy { ContentEventService.instance }
     private val productEventService by lazy { ProductEventService.instance }
 
-    private val inlineViewCache = InlineViewCacheStore()
-    private val inlineListViewCache = InlineViewCacheStore()
+    private var inlineContentScope: Any = Any()
+    private val inlineViewCache = InlineViewCacheStore { sessions.inlineVersion() }
+    private val inlineListViewCache = InlineViewCacheStore { sessions.inlineVersion() }
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val mainScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -729,6 +734,7 @@ class GravitySDK private constructor(
     }
 
     internal fun userIdentitySnapshot(): SessionManager.Request = sessions.snapshot()
+    internal fun inlineUserIdentitySnapshot(): SessionManager.Request = sessions.inlineSnapshot()
     internal fun withCurrentUser(
         identity: SessionManager.Request,
         stale: () -> Unit,
@@ -1753,7 +1759,7 @@ class GravitySDK private constructor(
         cache: InlineViewCache,
         identity: SessionManager.Request,
     ) = presentationGate.scoped {
-        if (sessions.isCurrent(identity)) inlineViewCache.put(selector, pageContext, cache)
+        if (sessions.isCurrent(identity)) inlineViewCache.put(selector, pageContext, cache, identity.inlineIdentityVersion)
     }
 
     internal fun updateInlineViewScrollPosition(
@@ -1782,7 +1788,7 @@ class GravitySDK private constructor(
         cache: InlineViewCache,
         identity: SessionManager.Request,
     ) = presentationGate.scoped {
-        if (sessions.isCurrent(identity)) inlineListViewCache.put(groupSelector, pageContext, cache)
+        if (sessions.isCurrent(identity)) inlineListViewCache.put(groupSelector, pageContext, cache, identity.inlineIdentityVersion)
     }
 
     internal fun updateInlineListViewScrollPosition(

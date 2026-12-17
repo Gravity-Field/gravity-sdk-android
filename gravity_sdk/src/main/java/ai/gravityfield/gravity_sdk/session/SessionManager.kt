@@ -30,6 +30,7 @@ internal class SessionManager(
         val knownUser: User?,
         internal val storedUid: Deferred<String?>? = null,
         internal val eventIdentity: EventIdentity? = null,
+        val inlineIdentityVersion: Long = identityVersion,
     )
     data class EventIdentity internal constructor(
         val token: Deferred<String?>, val process: String, val version: Long,
@@ -48,6 +49,7 @@ internal class SessionManager(
     private var eventLifetime: Deferred<String?>? = null
     private var generation = 0L
     private var identityVersion = 0L
+    private val inlineIdentity = InlineIdentity()
     private var identityChanged = CompletableDeferred<Unit>()
     private var uid: String? = null
     private var loaded = false
@@ -63,7 +65,13 @@ internal class SessionManager(
     fun snapshot(): Request = synchronized(lock) {
         Request(generation, custom, identityVersion, custom ?: uid?.let { User(uid = it, ses = ses) },
             if (!loaded && custom == null && initialization == null) storedRead(generation) else null,
-            eventIdentityLocked())
+            eventIdentityLocked(), inlineIdentityVersion = inlineIdentity.version)
+    }
+    fun inlineVersion(): Long = synchronized(lock) { inlineIdentity.version }
+    /** Observing an anonymous inline owner ends the pending custom-user reinitialization bridge. */
+    fun inlineSnapshot(): Request = synchronized(lock) {
+        if (custom == null) inlineIdentity.sealAnonymous()
+        snapshot()
     }
     private fun eventIdentityLocked(): EventIdentity {
         val token = eventLifetime ?: enqueue {
@@ -189,12 +197,14 @@ internal class SessionManager(
         if (custom != next) {
             if (custom?.custom != userId) eventVersion++
             custom = next
+            inlineIdentity.setUser(next)
             changeContentIdentity().complete(Unit)
         }
     }
 
-    /** Every SDK initialization replaces content ownership, including anonymous sessions. */
-    fun initialize() = synchronized(lock) {
+    /** Every initialization replaces request and in-app ownership, including anonymous sessions. */
+    fun initialize(inlineConfiguration: Any? = null) = synchronized(lock) {
+        inlineIdentity.initialize(custom, inlineConfiguration)
         custom = null
         val changed = changeContentIdentity()
         changed.complete(Unit)
@@ -232,6 +242,7 @@ internal class SessionManager(
         val known = uid ?: notifiedUid
         val deferredStorage = !storage.isReady
         generation++
+        inlineIdentity.invalidate()
         eventVersion++
         val nextLifetime = java.util.UUID.randomUUID().toString()
         val lifetimeCommit = CompletableDeferred<String?>()

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Keep inline content across repeated initialization with the same key, section and user.
 - Count grid products without slot IDs once per showing.
 - Open requested steps from any supplied campaign variation.
 - Keep bottom sheet content readable and scrollable in landscape.

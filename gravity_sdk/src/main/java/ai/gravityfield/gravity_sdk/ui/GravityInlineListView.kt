@@ -202,9 +202,9 @@ private fun GravityListView(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         pendingImpressions = InlineListImpressions()
-                        loadedVersion = identity.identityVersion
-                        val saved = recreation.snapshot()?.takeIf { it.version == identity.identityVersion }
-                        val cache = if (rules == null) sdk.getInlineListViewCache(groupSelector, it) else null
+                        loadedVersion = identity.inlineIdentityVersion
+                        val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
+                        val cache = if (rules == null && GravitySDK.instance === sdk) sdk.getInlineListViewCache(groupSelector, it) else null
                         if (saved != null) {
                             pendingImpressions = recreation.listImpressions
                             saved.response

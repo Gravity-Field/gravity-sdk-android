@@ -79,7 +79,7 @@ internal fun rememberInlineRecreationState(selector: String, page: PageContext?,
     val token = rememberSaveable { UUID.randomUUID().toString() }
     val selection = InlineRecreationSelection(selector, page, rules?.toList(), placeholderId)
     val entry = remember(cache, token, selection) {
-        val version = if (GravitySDK.isInitialized) GravitySDK.instance.userIdentitySnapshot().identityVersion else null
+        val version = if (GravitySDK.isInitialized) GravitySDK.instance.inlineUserIdentitySnapshot().inlineIdentityVersion else null
         cache.entry(token, selection, version)
     }
     val activity = inlineActivity(LocalContext.current)

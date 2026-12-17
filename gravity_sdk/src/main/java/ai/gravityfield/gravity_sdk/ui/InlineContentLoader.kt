@@ -20,7 +20,7 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
     while (true) {
         currentCoroutineContext().ensureActive()
         awaitActive()
-        val identity = userIdentitySnapshot()
+        val identity = inlineUserIdentitySnapshot()
         val result = try {
             Result.success(load(identity))
         } catch (cancelled: CancellationException) {

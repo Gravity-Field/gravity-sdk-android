@@ -27,12 +27,14 @@ import kotlin.coroutines.CoroutineContext
 
 internal object InlineLifecycleFixture {
     var host = "compose"
+    var initializeOnCreate: (() -> Unit)? = null
     val ready = mutableStateOf(false)
     val tick = mutableIntStateOf(0)
     val page = mutableStateOf(originalPage())
     fun originalPage() = PageContext(ContextType.OTHER, emptyList(), "/lifecycle")
     fun reset(host: String) {
         this.host = host
+        initializeOnCreate = null
         ready.value = false
         tick.intValue = 0
         page.value = originalPage()
@@ -42,6 +44,7 @@ internal object InlineLifecycleFixture {
 class InlineLifecycleActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        InlineLifecycleFixture.initializeOnCreate?.invoke()
         setContent {
             val tick = InlineLifecycleFixture.tick.intValue
             val page = InlineLifecycleFixture.page.value.copy(data = InlineLifecycleFixture.page.value.data.toList())
