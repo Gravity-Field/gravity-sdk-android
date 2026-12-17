@@ -9,6 +9,7 @@ import androidx.compose.ui.window.DialogProperties
 
 import ai.gravityfield.gravity_sdk.outbox.EventDeliveryContext
 import ai.gravityfield.gravity_sdk.outbox.EventSubmission
+import ai.gravityfield.gravity_sdk.utils.resolveStep
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.prefs.Prefs
 import ai.gravityfield.gravity_sdk.extensions.conditional
@@ -2390,7 +2391,7 @@ class GravitySDK private constructor(
                 val itemId = onClickModel.itemId
                 val item = if (itemId != null) content.items?.find { it.id == itemId } else null
                 val targetContent =
-                    campaign.payload.firstOrNull()?.contents?.find { it.step == nextStep }
+                    resolveStep(campaign, nextStep)
                         ?: run { closeOldStep(); return }
 
                 val activity = findOwner<Activity>(context) ?: run { closeOldStep(); return }

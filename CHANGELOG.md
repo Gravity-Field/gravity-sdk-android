@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Open requested steps from any supplied campaign variation.
 - Keep bottom sheet content readable and scrollable in landscape.
 - Preserve in-app scroll positions and web content through rotation.
 - Reload inline Compose content when the page context changes.
