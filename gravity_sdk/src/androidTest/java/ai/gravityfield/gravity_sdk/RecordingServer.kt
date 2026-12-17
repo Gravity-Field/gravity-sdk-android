@@ -30,6 +30,8 @@ internal class RecordingServer {
     @Volatile
     var chooseData: JSONArray = JSONArray()
 
+    @Volatile var chooseResponder: ((JSONObject) -> JSONArray)? = null
+
     @Volatile var eventStatus: Int = 200
 
     val url = "http://127.0.0.1:${serverSocket.localPort}"
@@ -44,7 +46,7 @@ internal class RecordingServer {
                 } catch (_: Exception) {
                     break
                 }
-                thread(isDaemon = true) { handle(socket) }
+                thread(isDaemon = true) { runCatching { handle(socket) } }
             }
         }
     }
@@ -100,7 +102,7 @@ internal class RecordingServer {
             if (path.endsWith("/visit") || path.endsWith("/event")) {
                 answer.put("campaigns", campaigns)
             } else {
-                answer.put("data", chooseData)
+                answer.put("data", if (path.endsWith("/choose")) chooseResponder?.invoke(body) ?: chooseData else chooseData)
             }
             val bytes = answer.toString().toByteArray()
             it.getOutputStream().apply {

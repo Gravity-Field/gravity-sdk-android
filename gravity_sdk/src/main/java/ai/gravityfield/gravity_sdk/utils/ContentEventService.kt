@@ -44,6 +44,20 @@ internal class ContentEventService private constructor() {
         trackEngagement(onLoad, content, sdk.apiKey)
     }
 
+    /** List-load dedup is separate from modal URL-wide delivery dedup. */
+    fun sendInlineListVisibleImpression(
+        content: CampaignContent,
+        campaign: Campaign,
+        callbackTrackingEvent: Boolean = true,
+    ) {
+        val sdk = GravitySDK.instance
+        if (callbackTrackingEvent) {
+            sdk.callbackTrackingEvent(ContentVisibleImpressionEvent(content, campaign))
+        }
+        val onImpression = content.variables?.onVisibleImpression ?: return
+        trackEngagement(onImpression, content, sdk.apiKey)
+    }
+
     fun sendContentImpression(
         content: CampaignContent,
         campaign: Campaign,

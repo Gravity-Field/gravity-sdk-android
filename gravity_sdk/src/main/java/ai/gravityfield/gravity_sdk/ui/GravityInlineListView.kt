@@ -1,5 +1,7 @@
 package ai.gravityfield.gravity_sdk.ui
 
+import ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions
+import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.LocalScrollProvider
 import ai.gravityfield.gravity_sdk.R
@@ -112,22 +114,27 @@ class GravityInlineListView @JvmOverloads constructor(
         typedArray.recycle()
     }
 
-    private val pageContextProvider = PageContextProvider()
+    private var placementPageContext by mutableStateOf<PageContext?>(null)
     private var inlineRules by mutableStateOf<List<RtRule>?>(null)
 
     /** Reload this placement with recommendation rules; null omits rules from the request. */
+    private var resetCachedImpressions = false
+
     fun setRules(rules: List<RtRule>?) {
+        if (inlineRules != rules) resetCachedImpressions = true
         inlineRules = rules?.toList()
     }
 
     fun init(pageContext: PageContext) {
-        pageContextProvider.provide(pageContext)
+        if (placementPageContext != null && placementPageContext != pageContext) resetCachedImpressions = true
+        placementPageContext = pageContext
     }
 
     @Composable
     override fun Content() {
         // A new rules selection starts a fresh placement without the previous request or content.
-        key(inlineRules) {
+        key(groupSelector, inlineRules, placementPageContext) {
+            val pageContextProvider = remember { PageContextProvider().apply { placementPageContext?.let(::provide) } }
             GravityListView(
                 groupSelector,
                 colorInt,
@@ -139,6 +146,8 @@ class GravityInlineListView @JvmOverloads constructor(
                 loaderLayoutResId,
                 pageContextProvider,
                 rules = inlineRules,
+                resetCachedImpressions = resetCachedImpressions,
+                onImpressionsAdopted = { resetCachedImpressions = false },
             ) {
                 post {
                     layoutParams = layoutParams.apply {
@@ -166,11 +175,14 @@ private fun GravityListView(
     loaderLayoutResId: Int,
     pageContextProvider: PageContextProvider,
     rules: List<RtRule>?,
+    resetCachedImpressions: Boolean,
+    onImpressionsAdopted: () -> Unit,
     changeHeight: (Double) -> Unit,
 ) {
     var items by remember { mutableStateOf<List<InlineListViewItem>?>(null) }
     var pageContext by remember { mutableStateOf<PageContext?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var cardImpressions by remember { mutableStateOf(InlineListImpressions()) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
@@ -182,20 +194,25 @@ private fun GravityListView(
             request?.cancel()
             request = scope.launch(Dispatchers.IO) {
                 val sdk = GravitySDK.awaitInitializedInstance()
+                var pendingImpressions = InlineListImpressions()
                 sdk.loadInlineContent(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         val cache = if (rules == null) sdk.getInlineListViewCache(groupSelector, it) else null
                         if (cache != null) {
+                            pendingImpressions = if (resetCachedImpressions) InlineListImpressions() else cache.listImpressions
+                            if (resetCachedImpressions) sdk.putInlineListViewCache(groupSelector, it, cache.copy(listImpressions = pendingImpressions), identity)
                             cache.content
                         } else {
                             withContext(Dispatchers.Main) { isLoading = true }
                             val response = sdk.getContentByGroupSelector(groupSelector, it, rules)
-                            if (rules == null) sdk.putInlineListViewCache(groupSelector, it, InlineViewCache(response), identity)
+                            if (rules == null) sdk.putInlineListViewCache(groupSelector, it, InlineViewCache(response, listImpressions = pendingImpressions), identity)
                             response
                         }
                     },
                     loaded = { contentResponse ->
+                        cardImpressions = pendingImpressions
+                        onImpressionsAdopted()
                         isLoading = false
                         val contentItems = mutableListOf<InlineListViewItem>()
                         val campaigns = contentResponse?.data ?: emptyList()
@@ -261,7 +278,7 @@ private fun GravityListView(
                         },
                     )
                 ) {
-                    ItemListView(items!!)
+                    ItemListView(items!!, cardImpressions)
                 }
             }
         }
@@ -276,6 +293,7 @@ private data class InlineListViewItem(
 @Composable
 private fun ItemListView(
     items: List<InlineListViewItem>,
+    cardImpressions: InlineListImpressions,
 ) {
     val scrollProvider = LocalScrollProvider.current
     val listState = rememberLazyListState(
@@ -302,7 +320,11 @@ private fun ItemListView(
     ) {
         items(items.size) { index ->
             val item = items[index]
-            ItemView(item)
+            InlineListCardImpressions(cardImpressions, "$index:${item.content.contentId}",
+                onImpression = { if (listEventConfigured(item.content, item.content.variables?.onImpression)) ContentEventService.instance.sendContentImpression(item.content, item.campaign) },
+                onVisible = { if (listEventConfigured(item.content, item.content.variables?.onVisibleImpression)) ContentEventService.instance.sendInlineListVisibleImpression(item.content, item.campaign) }) {
+                ItemView(item)
+            }
         }
     }
 }
@@ -396,3 +418,6 @@ private fun ItemView(
         }
     }
 }
+
+private fun listEventConfigured(content: CampaignContent, action: ai.gravityfield.gravity_sdk.models.ContentActionModel?): Boolean =
+    action != null && action.action != ai.gravityfield.gravity_sdk.models.Action.UNKNOWN && content.events?.any { it.type == action.action } == true

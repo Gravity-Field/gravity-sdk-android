@@ -1,0 +1,10 @@
+package ai.gravityfield.gravity_sdk.models.internal
+
+/** Flags belong to one loaded list, not to disposable/lazily rebuilt cards. */
+internal class InlineListImpressions {
+    private val impressions = mutableSetOf<String>()
+    private val visible = mutableSetOf<String>()
+    @Synchronized fun frame(card: String): Boolean = impressions.add(card)
+    @Synchronized fun visible(card: String, fraction: Double): Boolean =
+        card in impressions && fraction.isFinite() && fraction >= 0.5 && visible.add(card)
+}

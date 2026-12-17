@@ -1,0 +1,311 @@
+{
+  "version": 1,
+  "policy": "B_loaded_list",
+  "reference": "Flutter origin/main 01118f5d timing/threshold; owner B overrides State-local dedup",
+  "countOrder": [
+    "impression",
+    "visible_impression"
+  ],
+  "cases": [
+    {
+      "id": "first_show",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "scroll_back",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "recreated_card",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        },
+        {
+          "op": "dispose",
+          "card": "a"
+        },
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "paging",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0.49
+        },
+        {
+          "op": "mount",
+          "card": "b"
+        },
+        {
+          "op": "frame",
+          "card": "b"
+        },
+        {
+          "op": "visibility",
+          "card": "b",
+          "fraction": 0.5
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0.5
+        },
+        {
+          "op": "page_changed",
+          "card": "b"
+        },
+        {
+          "op": "page_changed",
+          "card": "a"
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          1
+        ],
+        "b": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "hidden_unbuilt",
+      "events": [
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0
+        }
+      ],
+      "expected": {
+        "a": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "hidden_mounted",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "id": "below_half",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0.4999
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "id": "exact_half",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 0.5
+        }
+      ],
+      "expected": {
+        "a": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "new_load",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        },
+        {
+          "op": "new_load"
+        },
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "frame",
+          "card": "a"
+        },
+        {
+          "op": "visibility",
+          "card": "a",
+          "fraction": 1
+        }
+      ],
+      "expected": {
+        "a": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "no_frame",
+      "events": [
+        {
+          "op": "mount",
+          "card": "a"
+        },
+        {
+          "op": "dispose",
+          "card": "a"
+        }
+      ],
+      "expected": {
+        "a": [
+          0,
+          0
+        ]
+      }
+    }
+  ]
+}
