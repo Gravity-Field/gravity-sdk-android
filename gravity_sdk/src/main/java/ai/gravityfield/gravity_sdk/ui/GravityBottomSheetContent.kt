@@ -41,6 +41,7 @@ internal fun GravityBottomSheetContent(
     val style = container?.style
     val padding = style?.padding
     val hasGrid = content.hasProductsGrid()
+    val hasWebView = content.hasWebView()
     val hasWeightedSpacer = hasGrid && content.variables?.elements.orEmpty().any { it.type == ElementType.SPACER }
     val horizontalAlignment =
         style?.contentAlignment?.toHorizontalAlignment() ?: Alignment.CenterHorizontally
@@ -74,6 +75,7 @@ internal fun GravityBottomSheetContent(
 
             Column(
                 modifier = Modifier
+                    .conditional(!hasGrid && !hasForm && !hasWebView) { verticalScroll(scrollState) }
                     .conditional(padding != null)
                     {
                         padding(
@@ -98,3 +100,5 @@ internal fun GravityBottomSheetContent(
     }
     }
 }
+
+internal fun CampaignContent.hasWebView(): Boolean = variables?.elements.orEmpty().any { it.type == ElementType.WEBVIEW }

@@ -69,6 +69,7 @@ import ai.gravityfield.gravity_sdk.ui.GravitySnackbarOverlayState
 import ai.gravityfield.gravity_sdk.ui.GRAVITY_OVERLAY_TAG
 import ai.gravityfield.gravity_sdk.ui.snackbarTopOffsetPx
 import ai.gravityfield.gravity_sdk.ui.hasProductsGrid
+import ai.gravityfield.gravity_sdk.ui.hasWebView
 import ai.gravityfield.gravity_sdk.ui.snackbarDurationMillis
 import ai.gravityfield.gravity_sdk.ui.showGravitySnackbar
 import ai.gravityfield.gravity_sdk.ui.LocalModalImpression
@@ -2063,7 +2064,7 @@ class GravitySDK private constructor(
                 }
             }
             ModalBottomSheet(
-                modifier = Modifier.conditional(content.hasProductsGrid()) {
+                modifier = Modifier.conditional(content.hasProductsGrid() || !content.hasWebView()) {
                     windowInsetsPadding(topInsets)
                 },
                 onDismissRequest = ::dismiss,
