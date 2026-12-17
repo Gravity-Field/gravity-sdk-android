@@ -48,7 +48,7 @@ class ProductsGridParityTest {
     }
 
     private fun content(slots: List<Slot>?, extraStyle: Map<String, Any?> = emptyMap()): CampaignContent =
-        CampaignContent("parity", null, DeliveryMethod.INLINE, "test", 1,
+        CampaignContent("parity", null, DeliveryMethod.INLINE, "test", null,
             Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "products-container",
                 "style" to (mapOf("productContainerType" to "grid") + extraStyle))))),
             Products("test", false, null, slots, null, null), null, null, null)
@@ -267,7 +267,7 @@ class ProductsGridParityTest {
         val frame = if (fixedHeight) mapOf("container" to mapOf("style" to
             mapOf("size" to mapOf("height" to 180)))) else mapOf("container" to emptyMap<String, Any>())
         val rawContent = mapOf(
-            "contentId" to "inline-compose", "deliveryMethod" to "inline", "contentType" to "test", "step" to 1,
+            "contentId" to "inline-compose", "deliveryMethod" to "inline", "contentType" to "test", "step" to null,
             "variables" to mapOf("frameUI" to frame, "elements" to listOf(mapOf(
                 "type" to "products-container", "style" to mapOf("productContainerType" to "grid")))),
             "products" to mapOf("strategyId" to "test", "fallback" to false, "slots" to (1..40).map {

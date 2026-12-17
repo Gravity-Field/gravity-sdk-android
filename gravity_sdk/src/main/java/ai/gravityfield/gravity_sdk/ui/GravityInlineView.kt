@@ -200,11 +200,7 @@ private fun GravityView(
                     loaded = { contentResponse ->
                         recreation.record(contentResponse, loadedVersion)
                         val campaign = contentResponse?.data?.firstOrNull()
-                        val payload = campaign?.payload?.firstOrNull()
-                        val content =
-                            payload?.contents?.filter { it.step != null }?.sortedBy { it.step }
-                                ?.firstOrNull()
-                                ?: payload?.contents?.firstOrNull()
+                        val content = campaign.inlineRootContent()
                         val height = content?.variables?.frameUI?.container?.style?.size?.height
                         result = contentResponse
                         isLoading = false
@@ -251,11 +247,7 @@ private fun GravityView(
     ) {
         CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
         val campaign = result?.data?.firstOrNull()
-        val payload = campaign?.payload?.firstOrNull()
-        val content =
-            payload?.contents?.filter { it.step != null }?.sortedBy { it.step }
-                ?.firstOrNull()
-                ?: payload?.contents?.firstOrNull()
+        val content = campaign.inlineRootContent()
         when {
             isLoading && loaderLayoutResId != -1 -> XmlLayoutCompose(layoutResId = loaderLayoutResId)
             campaign != null && content != null -> {
@@ -280,7 +272,7 @@ private fun GravityView(
                 )?.scrollPosition
 
                 val impressionKey = recreation.impressionKey
-                LaunchedEffect(payload?.campaignId, content.contentId, impressionKey) {
+                LaunchedEffect(content.contentId, impressionKey) {
                     if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign)
                 }
 

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Show the first unnumbered campaign content in inline placements.
 - Allow unknown-action buttons to close form thank-you steps after submission.
 - Keep inline content across repeated initialization with the same key, section and user.
 - Honor closeOnClick for unknown actions and snackbar submit buttons, without duplicate tracking during dismissal.

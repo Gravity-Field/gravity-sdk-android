@@ -76,7 +76,7 @@ private fun InlineComposePlacement(
     val recreation = rememberInlineRecreationState(selector, pageContext, rules)
     var campaign by remember { mutableStateOf(recreation.snapshot()?.response?.data?.firstOrNull()) }
     var isLoading by remember { mutableStateOf(recreation.snapshot() == null) }
-    val restoredContent = campaign?.payload?.firstOrNull()?.contents?.sortedBy { it.step }?.firstOrNull()
+    val restoredContent = campaign.inlineRootContent()
     var changedHeight by remember {
         mutableStateOf(if (recreation.snapshot() != null && restoredContent == null) 0.0
             else restoredContent?.variables?.frameUI?.container?.style?.size?.height)
@@ -98,8 +98,7 @@ private fun InlineComposePlacement(
                     recreation.record(result, loadedVersion)
                     isLoading = false
                     campaign = result?.data?.firstOrNull()
-                    val payload = campaign?.payload?.firstOrNull()
-                    val content = payload?.contents?.sortedBy { it.step }?.firstOrNull()
+                    val content = campaign.inlineRootContent()
                     val height = content?.variables?.frameUI?.container?.style?.size?.height
                     if (content == null) {
                         changedHeight = 0.0
@@ -124,10 +123,7 @@ private fun InlineComposePlacement(
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
-        val payload = campaign?.payload?.firstOrNull()
-        val content =
-            payload?.contents?.filter { it.step != null }?.sortedBy { it.step }?.firstOrNull()
-                ?: payload?.contents?.firstOrNull()
+        val content = campaign.inlineRootContent()
 
         when {
             isLoading && loader != null -> loader()
