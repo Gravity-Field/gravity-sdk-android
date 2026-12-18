@@ -62,7 +62,7 @@ class AutomaticRootCampaignTest {
                     later.put("events", JSONArray().put(JSONObject().put("type", "load")
                         .put("urls", JSONArray().put(server.url + "/rootless-load"))))
                     contents.put(later)
-                } else contents.put(content("B", renderable))
+                } else contents.put(content("B", renderable).put("placeholderId", "automatic-slot"))
                 val payload = JSONObject().put("campaignId", id).put("experienceId", "e")
                     .put("variationId", "v").put("decisionId", "d").put("contents", contents)
                 200 to JSONObject().put("data", JSONArray().put(JSONObject().put("payload", JSONArray().put(payload)))).toString()

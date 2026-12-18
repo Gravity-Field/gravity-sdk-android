@@ -42,5 +42,5 @@ fun CampaignContent.filteringProducts(predicate: (Slot) -> Boolean): CampaignCon
     val original = products ?: return null
     val slots = original.slots.orEmpty().filter(predicate)
     if (slots.isEmpty()) return null
-    return copy(products = original.copy(slots = slots))
+    return copy(products = original.copy(slots = slots)).also { it.placeholderId = placeholderId }
 }

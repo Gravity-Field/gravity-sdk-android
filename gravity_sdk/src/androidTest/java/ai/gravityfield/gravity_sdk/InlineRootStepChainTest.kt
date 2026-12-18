@@ -36,7 +36,7 @@ class InlineRootStepChainTest(private val host: String) {
         fun content(step: Int?, delivery: String, label: String, next: Int?): JSONObject = JSONObject()
             .put("contentId", if (step == null) "root" else "step-$step")
             .put("contentType", "native").put("deliveryMethod", delivery)
-            .apply { if (step != null) put("step", step) }
+            .apply { if (step != null) put("step", step).put("placeholderId", "window-slot") }
             .put("events", JSONArray().put(JSONObject().put("type", "impression").put("urls", JSONArray())))
             .put("variables", JSONObject().put("onImpression", JSONObject().put("action", "impression"))
                 .put("frameUI", JSONObject(mapOf("container" to mapOf("style" to mapOf("size" to mapOf("width" to 240, "height" to 120))))))

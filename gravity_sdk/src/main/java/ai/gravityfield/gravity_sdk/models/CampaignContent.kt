@@ -15,6 +15,10 @@ data class CampaignContent(
     val custom: CustomModel?,
     val events: List<Event>?,
 ) {
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var placeholderId: String? = null
+
     internal val inlineVisibleImpression = ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim()
 
     /**
@@ -45,6 +49,7 @@ data class CampaignContent(
                 custom = if (json["custom"] != null) CustomModel.fromJson(json["custom"] as Map<String, Any?>) else null,
                 events = parseEventEntries(json["events"], Event::fromJson)
             ).also { content ->
+                content.placeholderId = json["placeholderId"] as? String
                 if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) {
                     content.variables?.frameUI?.invalidSnackbarDurationType?.let { type ->
                         Logger.e("FrameUI", "Invalid snackbar duration ($type) for content ${content.contentId}; using 4 s", sendToBack = true)

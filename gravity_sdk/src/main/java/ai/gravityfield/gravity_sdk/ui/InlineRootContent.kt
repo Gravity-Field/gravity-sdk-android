@@ -7,7 +7,7 @@ import ai.gravityfield.gravity_sdk.network.ContentResponse
 /** Numbered content is opened only by open_step; single placements keep the first root. */
 internal fun Campaign?.inlineRootContent(): CampaignContent? = this?.payload?.asSequence()
     ?.flatMap { it.contents.asSequence() }
-    ?.firstOrNull { it.step == null }
+    ?.firstOrNull { it.step == null && it.placeholderId == null }
     ?.takeIf { it.isInlineContentValid() }
 
 internal fun Campaign.inlineListRootContents(): List<CampaignContent> = payload
@@ -19,7 +19,9 @@ private fun CampaignContent.isInlineContentValid() = products == null || !produc
 /** Coalesced network callers own distinct placement loads; cached/retained loads keep their copy. */
 internal fun ContentResponse.preparingInlineVisibility(): ContentResponse = copy(
     data = data.map { campaign -> campaign.copy(payload = campaign.payload.map { variation ->
-        variation.copy(contents = variation.contents.map { it.copy() })
+        variation.copy(contents = variation.contents.map { content ->
+            content.copy().also { it.placeholderId = content.placeholderId }
+        })
     }) },
 )
 
