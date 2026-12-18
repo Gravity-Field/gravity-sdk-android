@@ -1,46 +1,14 @@
 # Changelog
 
-## Unreleased
-- Skip placeholder-addressed roots in single inline placements.
-- Show every valid inline list root in index order.
-- Count host and SDK inline visible impressions once per content load.
-- Hide inline content with empty product slots without reporting impressions.
-- Retain XML inline placements through rotation without requiring unique view IDs.
-- Count XML inline content and product impressions once per cached load.
-- Track single inline visible impressions once per content load.
-- Show the first unnumbered campaign content in inline placements.
-- Allow unknown-action buttons to close form thank-you steps after submission.
-- Keep inline content across repeated initialization with the same key, section and user.
-- Honor closeOnClick for unknown actions and snackbar submit buttons, without duplicate tracking during dismissal.
-- Count grid products without slot IDs once per showing.
-- Open requested steps from any supplied campaign variation.
-- Keep bottom sheet content readable and scrollable in landscape.
-- Preserve in-app scroll positions and web content through rotation.
-- Reload inline Compose content when the page context changes.
-- Skip malformed tracking entries while keeping valid content and events.
-- Retry temporary failures when sending engagement events.
-- Keep the original address and credentials for waiting visits.
-- Keep loaded inline content and impressions through Activity recreation.
-- Report impressions when inline content changes after initialization.
-- Track each inline list card once per loaded list.
-- Count row product impressions once per content showing.
-- Keep product rows visible when a response contains malformed product slots.
-- Try the next automatic campaign when the selected content is empty.
-- Skip stale automatic content and release delays when a request becomes invalid.
-- Abort stalled requests after five seconds and keep timed-out events queued.
-- SDK requests now use OkHttp 4 instead of `HttpURLConnection`; global `HttpsURLConnection` SSL and hostname settings no longer apply to them.
-- Keep valid content when a response contains malformed entries.
-- Add tooltip campaigns attached to a screen element: `GravityAnchorView` and `GravityAnchorCompose`, plus `fetchAnchorContent`.
-- Tooltips follow the anchor while scrolling, hide with it, and close on a tap, Back, `autoDismissSeconds` or `dismissInApp`.
-- `lockPresentation` also applies to tooltips.
-- Add `DeliveryMethod.TOOLTIP`; host code with an exhaustive `when` over `DeliveryMethod` needs a new branch.
-- Absent user fields are no longer sent as null in requests.
-- Compatible pending content requests are combined into one /choose request and deduplicated; each caller still gets its own result.
-- Content requests already sent keep their user and session across a repeated initialize or identity change.
-- Add in-app text and option inputs, conditional visibility and validated form submission through the offline event queue, with step, close, URL and deeplink effects.
-- Keep form state across Activity recreation and inputs above the keyboard, including fullscreen dialogs with zero IME insets.
-- Add `Action.SUBMIT_FORM`; host code with an exhaustive `when` over `Action` needs a new branch.
-- Fixed a crash on Android 5 and 6 when saving the scroll position of inline content.
+## 1.5.0
+
+- Added tooltip support (new `DeliveryMethod.TOOLTIP` value).
+- Added anchors that tooltips attach to: `GravityAnchorView`, `GravityAnchorCompose`, `fetchAnchorContent`.
+- Added in-app form support (new `Action.SUBMIT_FORM` value).
+- Added batching: content requests made at the same time are sent to the server as one request.
+- SDK network requests now use OkHttp 4 to reliably limit request time.
+- Adjusted inline impression counting to prevent duplicates on rotation, repeated initialization and when both the app and the SDK report a visible impression.
+- Fixed loss of events and impressions on network errors and malformed server responses.
 
 ## 1.4.0
 
