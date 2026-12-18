@@ -202,7 +202,7 @@ private fun GravityView(
                             cache.content
                         } else {
                             withContext(Dispatchers.Main) { isLoading = true }
-                            val response = sdk.getContentBySelector(selector, it, rules)
+                            val response = sdk.getInlineContentBySelector(selector, it, rules)
                             if (rules == null) visibility = sdk.putInlineViewCache(selector, it, InlineViewCache(response, singleVisibility = visibility), identity).singleVisibility
                             response
                         }

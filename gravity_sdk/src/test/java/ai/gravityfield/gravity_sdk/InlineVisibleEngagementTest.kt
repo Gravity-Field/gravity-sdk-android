@@ -56,7 +56,7 @@ class InlineVisibleEngagementTest {
                 h.advance(1000)
                 assertEquals(listOf("/visible", "/visible"), hits)
                 assertEquals("A retry must not repeat the host callback", 1, h.callbacks.filterIsInstance<ContentVisibleImpressionEvent>().size)
-                service.sendInlineVisibleImpression(content, campaign)
+                service.sendInlineVisibleImpression(content.copy(), campaign)
                 h.pump()
                 assertEquals("A new load must not use modal URL deduplication", listOf("/visible", "/visible", "/visible"), hits)
                 assertEquals(2, h.callbacks.filterIsInstance<ContentVisibleImpressionEvent>().size)

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Count host and SDK inline visible impressions once per content load.
 - Hide inline content with empty product slots without reporting impressions.
 - Retain XML inline placements through rotation without requiring unique view IDs.
 - Count XML inline content and product impressions once per cached load.

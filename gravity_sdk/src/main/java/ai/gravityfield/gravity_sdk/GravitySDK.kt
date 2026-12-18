@@ -4,6 +4,8 @@ import ai.gravityfield.gravity_sdk.forms.*
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.LocalFormSession
 import ai.gravityfield.gravity_sdk.ui.gravity_elements.LocalFormOwner
 import ai.gravityfield.gravity_sdk.ui.FormWindow
+import ai.gravityfield.gravity_sdk.ui.registerInlineVisibleImpressions
+import ai.gravityfield.gravity_sdk.ui.preparingInlineVisibility
 import androidx.compose.ui.window.DialogProperties
 
 
@@ -1372,6 +1374,19 @@ class GravitySDK private constructor(
         selector: String,
         pageContext: PageContext,
         rules: List<RtRule>?,
+    ): ContentResponse? = getContentBySelector(selector, pageContext, rules, inlinePlacement = false)
+
+    internal suspend fun getInlineContentBySelector(
+        selector: String,
+        pageContext: PageContext,
+        rules: List<RtRule>?,
+    ): ContentResponse? = getContentBySelector(selector, pageContext, rules, inlinePlacement = true)
+
+    private suspend fun getContentBySelector(
+        selector: String,
+        pageContext: PageContext,
+        rules: List<RtRule>?,
+        inlinePlacement: Boolean,
     ): ContentResponse? {
         requireInitialized()
         if (GravitySDK.instance !== this) return null
@@ -1380,8 +1395,10 @@ class GravitySDK private constructor(
         val response = repository.chooseBySelector(selector, config.options, config.contentSettings, identity, pageContext, rules) ?: return null
         return presentationGate.scoped {
             if (!sessions.isCurrent(identity)) return@scoped null
-            sendContentLoaded(response)
-            response
+            val accepted = if (inlinePlacement) response.preparingInlineVisibility() else response
+            if (inlinePlacement) accepted.registerInlineVisibleImpressions()
+            sendContentLoaded(accepted)
+            accepted
         }
     }
 
@@ -1719,6 +1736,19 @@ class GravitySDK private constructor(
         groupSelector: String,
         pageContext: PageContext,
         rules: List<RtRule>?,
+    ): ContentResponse? = getContentByGroupSelector(groupSelector, pageContext, rules, inlinePlacement = false)
+
+    internal suspend fun getInlineContentByGroupSelector(
+        groupSelector: String,
+        pageContext: PageContext,
+        rules: List<RtRule>?,
+    ): ContentResponse? = getContentByGroupSelector(groupSelector, pageContext, rules, inlinePlacement = true)
+
+    private suspend fun getContentByGroupSelector(
+        groupSelector: String,
+        pageContext: PageContext,
+        rules: List<RtRule>?,
+        inlinePlacement: Boolean,
     ): ContentResponse? {
         requireInitialized()
         if (GravitySDK.instance !== this) return null
@@ -1734,8 +1764,10 @@ class GravitySDK private constructor(
         ) ?: return null
         return presentationGate.scoped {
             if (!sessions.isCurrent(identity)) return@scoped null
-            sendContentLoaded(response)
-            response
+            val accepted = if (inlinePlacement) response.preparingInlineVisibility() else response
+            if (inlinePlacement) accepted.registerInlineVisibleImpressions(list = true)
+            sendContentLoaded(accepted)
+            accepted
         }
     }
 

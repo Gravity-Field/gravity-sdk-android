@@ -15,6 +15,8 @@ data class CampaignContent(
     val custom: CustomModel?,
     val events: List<Event>?,
 ) {
+    internal val inlineVisibleImpression = ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim()
+
     /**
      * Raw `variables` object of this content, including keys with no typed
      * counterpart in [Variables]. Empty when the content has no variables.

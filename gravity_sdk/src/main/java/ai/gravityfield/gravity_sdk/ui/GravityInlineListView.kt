@@ -204,10 +204,12 @@ private fun GravityListView(
                 val sdk = GravitySDK.awaitInitializedInstance()
                 var pendingImpressions = InlineListImpressions()
                 var loadedVersion: Long? = null
+                var resetVisibleImpressions = false
                 sdk.loadInlineContent(
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         pendingImpressions = InlineListImpressions()
+                        resetVisibleImpressions = false
                         loadedVersion = identity.inlineIdentityVersion
                         val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
                         val cache = if (rules == null && GravitySDK.instance === sdk) sdk.getInlineListViewCache(groupSelector, it) else null
@@ -216,17 +218,21 @@ private fun GravityListView(
                             saved.response
                         } else if (cache != null) {
                             pendingImpressions = if (resetCachedImpressions) InlineListImpressions() else cache.listImpressions
-                            if (resetCachedImpressions) sdk.putInlineListViewCache(groupSelector, it, cache.copy(listImpressions = pendingImpressions), identity)
+                            if (resetCachedImpressions) {
+                                resetVisibleImpressions = true
+                                sdk.putInlineListViewCache(groupSelector, it, cache.copy(listImpressions = pendingImpressions), identity)
+                            }
                             cache.content
                         } else {
                             withContext(Dispatchers.Main) { isLoading = true }
-                            val response = sdk.getContentByGroupSelector(groupSelector, it, rules)
+                            val response = sdk.getInlineContentByGroupSelector(groupSelector, it, rules)
                             if (rules == null) sdk.putInlineListViewCache(groupSelector, it, InlineViewCache(response, listImpressions = pendingImpressions), identity)
                             response
                         }
                     },
                     loaded = { contentResponse ->
-                        recreation.record(contentResponse, loadedVersion)
+                        if (resetVisibleImpressions) contentResponse?.registerInlineVisibleImpressions(list = true, reset = true)
+                        recreation.record(contentResponse, loadedVersion, list = true)
                         recreation.listImpressions = pendingImpressions
                         cardImpressions = pendingImpressions
                         onImpressionsAdopted()
