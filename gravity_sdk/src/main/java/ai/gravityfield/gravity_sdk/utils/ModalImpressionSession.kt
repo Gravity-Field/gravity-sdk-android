@@ -5,6 +5,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One opening, shared by its first-frame detector, explicit dismissal and all OPEN_STEPs. */
 internal class ModalImpressionSession(private val enqueueImpression: () -> Boolean) {
     var registeredInAppHost = false
+    // Transition ownership is accessed on Main, independently of first-frame synchronization.
+    var transitionSequence = 0L
+    var transitionJob: kotlinx.coroutines.Job? = null
     var formSession: ai.gravityfield.gravity_sdk.forms.FormSession? = null
     var formIdentity: ai.gravityfield.gravity_sdk.session.SessionManager.Request? = null
     var formOriginalContentId: String? = null

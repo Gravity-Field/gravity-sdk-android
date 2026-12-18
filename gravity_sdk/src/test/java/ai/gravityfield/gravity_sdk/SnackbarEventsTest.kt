@@ -861,6 +861,74 @@ class SnackbarEventsTest {
         val h = Harness(frameUi = false)
         try { assertFalse(h.tryShow()); assertNotNull(h.reserveAgain()) } finally { h.close() }
     }
+    @Test fun refusedPreparationClosesSourceEvenWhenPresentationBecomesLocked() = runBlocking {
+        val h = Harness(delivery = DeliveryMethod.MODAL, openStep = true, closeOnClick = true)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk,
+                InAppPreparation(20_000) { _, _ -> entered.complete(Unit); release.await(); null })
+            h.show(); h.drawModalStep()
+            h.clickAction(inDialog = true, finishClosing = false)
+            withTimeout(5000) { while (!entered.isCompleted) { h.flush(); delay(5) } }
+            h.sdk.lockPresentation()
+            release.complete(Unit); h.awaitTrackingJobs(); h.flush(); h.finishAnimations()
+            assertFalse("A presentation lock must not prevent closing the source", h.isRegistered())
+        } finally { release.complete(Unit); h.sdk.unlockPresentation(); h.close() }
+    }
+
+    @Test fun lateModalStepCannotCoverAnotherWindow() = runBlocking {
+        val h = Harness(delivery = DeliveryMethod.MODAL, openStep = true)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk,
+                InAppPreparation(20_000) { content, _ -> entered.complete(Unit); release.await(); content })
+            h.show(); h.drawModalStep()
+            h.clickAction(inDialog = true, finishClosing = false)
+            withTimeout(5_000) { while (!entered.isCompleted) { h.flush(); delay(5) } }
+            h.sdk.dismissInApp(h.content.contentId); h.flush(); h.finishAnimations()
+            val other = h.content.copy(contentId = "other-window")
+            val campaign = Campaign(null, listOf(CampaignVariation("other", "e", "v", "d", listOf(other))))
+            assertTrue(h.tryShowDirect(content = other, campaign = campaign))
+            release.complete(Unit); h.awaitTrackingJobs(); h.flush()
+            val registry = GravitySDK::class.java.getDeclaredField("inAppPresentations").apply { isAccessible = true }
+                .get(h.sdk) as InAppPresentationRegistry
+            assertTrue(registry.contains("other-window"))
+            assertFalse("A late step must not cover another opening", registry.contains("step-two"))
+        } finally { release.complete(Unit); h.close() }
+    }
+
+    @Test fun secondTapCancelsPreviousModalStepPreparation() = runBlocking {
+        val h = Harness(delivery = DeliveryMethod.MODAL, openStep = true)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val canceled = CompletableDeferred<Unit>()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk,
+                InAppPreparation(20_000) { content, _ ->
+                    if (calls.incrementAndGet() == 1) {
+                        entered.complete(Unit)
+                        try { release.await() } catch (e: CancellationException) { canceled.complete(Unit); throw e }
+                        content.copy(contentId = "stale-step")
+                    } else content.copy(contentId = "latest-step")
+                })
+            h.show(); h.drawModalStep()
+            val click = h.clickAction(inDialog = true, finishClosing = false)
+            withTimeout(5_000) { while (!entered.isCompleted) { h.flush(); delay(5) } }
+            click.invoke(); h.flush()
+            withTimeout(5_000) { while (calls.get() < 2) { h.flush(); delay(5) } }
+            repeat(10) { h.flush(); delay(5) }
+            assertTrue("The previous suspended preparation must be canceled", canceled.isCompleted)
+            release.complete(Unit); h.awaitTrackingJobs(); h.flush()
+            val registry = GravitySDK::class.java.getDeclaredField("inAppPresentations").apply { isAccessible = true }
+                .get(h.sdk) as InAppPresentationRegistry
+            assertTrue(registry.contains("latest-step"))
+            assertFalse(registry.contains("stale-step"))
+        } finally { release.complete(Unit); h.close() }
+    }
+
     @Test fun modalStepPreparationCanChangeDeliveryMethod() = preparedStep(DeliveryMethod.MODAL, changeDelivery = true)
     @Test fun snackbarStepPreparationCanChangeDeliveryMethod() = preparedStep(DeliveryMethod.SNACK_BAR, changeDelivery = true)
     @Test fun modalStepPreparationSurvivesSourceDismissal() = preparedStep(DeliveryMethod.MODAL, changeDelivery = false)

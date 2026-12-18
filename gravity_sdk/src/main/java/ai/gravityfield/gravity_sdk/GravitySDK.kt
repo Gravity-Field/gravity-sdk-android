@@ -1320,6 +1320,7 @@ class GravitySDK private constructor(
                 currentTooltip?.takeUnless { it === overlay }?.dismiss(replacement=true)
                 if(pendingTooltip===overlay) pendingTooltip=null
                 currentTooltip = overlay
+                registerOpening(opening)
                 appeared = true
                 presentationGate.attached(content.contentId)
                 appearance.attach()
@@ -1535,8 +1536,9 @@ class GravitySDK private constructor(
         val openingSequence = sourceOpeningSequence ?: inAppOpeningSequence
         fun canPresent() = isEligible() && GravitySDK.instance === this@GravitySDK &&
             presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked) &&
+            (sourceOpeningSequence == null || openingSequence == inAppOpeningSequence) &&
             (sourceForm == null || sourceForm.owns && openingSequence == inAppOpeningSequence && !sourceForm.session.finished && sessions.isCurrent(sourceForm.identity)) && sourceIsCurrent?.invoke() != false
-        if (!withContext(Dispatchers.Main) { canPresent() }) return false
+        if (!withContext(Dispatchers.Main.immediate) { canPresent() }) return false
 
         val prepared = resolvedContent(content, campaign, inAppPreparation) ?: run {
             Logger.i(TAG, "In-app preparation skipped content ${content.contentId}")
@@ -1544,7 +1546,7 @@ class GravitySDK private constructor(
         }
 
         if (sourceIsCurrent != null && prepared.deliveryMethod != content.deliveryMethod) return false
-        return withContext(Dispatchers.Main) {
+        return withContext(Dispatchers.Main.immediate) {
             if (!canPresent()) return@withContext false
             presentationGate.bind(content.contentId, prepared.contentId)
             val shown=if (reservation != null) {
@@ -1902,7 +1904,11 @@ class GravitySDK private constructor(
     private fun submitForm(form: FormBinding, model: OnClickModel, context: Context) {
         val action = model.submitForm ?: return
         val activity = findOwner<Activity>(context) ?: return
-        mainScope.launch(Dispatchers.Main.immediate) {
+        if (form.session.isSubmitting) return
+        val revision = presentationRevision.current
+        val transition = ++form.opening.transitionSequence
+        form.opening.transitionJob?.cancel()
+        form.opening.transitionJob = mainScope.launch(Dispatchers.Main.immediate) {
             if(!form.owns || !sessions.isCurrent(form.identity) || GravitySDK.instance !== this@GravitySDK) return@launch
             val openingSequence = inAppOpeningSequence
             form.session.submit(action,form.content.variables?.elements.orEmpty(),form.variation?.campaignId,form.variation?.experienceId,
@@ -1928,15 +1934,14 @@ class GravitySDK private constructor(
                     if(targets.size > 1) Logger.i(TAG,"Duplicate form step; first match selected")
                     val target = targets.firstOrNull()
                     if(target != null && target.deliveryMethod in listOf(DeliveryMethod.MODAL,DeliveryMethod.BOTTOM_SHEET,DeliveryMethod.FULL_SCREEN,DeliveryMethod.SNACK_BAR)) {
-                        val prepared = resolvedContent(target,form.campaign,inAppPreparation)
-                        if(prepared != null && prepared.deliveryMethod == target.deliveryMethod && form.owns && openingSequence == inAppOpeningSequence && !form.session.finished && sessions.isCurrent(form.identity) &&
-                            GravitySDK.instance === this@GravitySDK && isActivityActive(activity)) {
-                            if(showBackendContentWithContext(activity,prepared,form.campaign,opening=form.opening,originalContentId=target.contentId)) {
+                        prepareAndShowBackendContent(activity, target, form.campaign, revision,
+                            opening = form.opening, sourceForm = form, sourceOpeningSequence = openingSequence,
+                            sourceIsCurrent = { form.owns && form.opening.transitionSequence == transition },
+                            afterShown = {
                                 form.silent = true
                                 form.transferring = true
                                 form.dismiss()
-                            }
-                        }
+                            })
                     }
                 },
                 report = { Logger.e(TAG,"Form callback failed") },
@@ -2467,22 +2472,32 @@ class GravitySDK private constructor(
 
                 val revision = presentationRevision.current
                 val openingSequence = inAppOpeningSequence
-                ioScope.launch {
+                val transition = opening?.let { ++it.transitionSequence }
+                opening?.transitionJob?.cancel()
+                val preparationJob = ioScope.launch {
                     var shown = false
                     try {
                         shown = prepareAndShowBackendContent(activity, targetContent, campaign, revision, item, opening = opening, sourceForm = form, sourceOpeningSequence = openingSequence, sourceIsCurrent = sourceIsCurrent,
-                            afterShown = if(content.deliveryMethod==DeliveryMethod.TOOLTIP) replaceCallback else null)
+                            afterShown = if(content.deliveryMethod==DeliveryMethod.TOOLTIP) replaceCallback else null,
+                            isEligible = {
+                                (opening == null || opening.transitionSequence == transition) &&
+                                    (acceptsClick?.invoke() != false || !inAppPresentations.contains(content.contentId))
+                            })
                     } finally {
-                        if(form != null) form.transferring = shown
+                        if(form != null && opening?.transitionSequence == transition) form.transferring = shown
                         if (opening != null) {
                             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                                 // As on Flutter, the next step replaces the current one whatever
                                 // closeOnClick says; the shared opening keeps it one showing.
-                                if (shown) (replaceCallback ?: dismissCallback)?.invoke() else closeOldStep()
+                                if (shown) (replaceCallback ?: dismissCallback)?.invoke()
+                                else if (opening.transitionSequence == transition && openingSequence == inAppOpeningSequence &&
+                                    acceptsClick?.invoke() != false && sourceIsCurrent?.invoke() != false &&
+                                    (form == null || form.owns && !form.session.finished && sessions.isCurrent(form.identity))) closeOldStep()
                             }
                         }
                     }
                 }
+                opening?.transitionJob = preparationJob
             }
 
             else -> {}
