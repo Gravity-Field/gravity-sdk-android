@@ -302,10 +302,9 @@ private fun GravityListView(
 }
 
 private fun inlineListItems(response: ai.gravityfield.gravity_sdk.network.ContentResponse?): List<InlineListViewItem> =
-    response?.data.orEmpty().mapNotNull { campaign ->
-        val content = campaign.inlineRootContent()
-        content?.let { InlineListViewItem(campaign, it) }
-    }
+    response?.data.orEmpty().flatMap { campaign ->
+        campaign.inlineListRootContents().map { InlineListViewItem(campaign, it) }
+    }.sortedBy { (it.content.variables?.get("index") as? Number)?.toInt() ?: 0 }
 
 private data class InlineListViewItem(
     val campaign: Campaign,

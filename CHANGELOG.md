@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Show every valid inline list root in index order.
 - Count host and SDK inline visible impressions once per content load.
 - Hide inline content with empty product slots without reporting impressions.
 - Retain XML inline placements through rotation without requiring unique view IDs.

@@ -57,7 +57,7 @@ class InlineRootPayloadSelectionTest {
         org.junit.Assert.assertNull((null as Campaign?).inlineRootContent())
     }
 
-    @Test fun listUsesTheSameFirstRootAndSkipsRootlessCampaigns() {
+    @Test fun listIncludesAllValidRootsAndSkipsRootlessCampaigns() {
         val first = content("first")
         val response = ai.gravityfield.gravity_sdk.network.ContentResponse(null, listOf(
             campaign(listOf(content("zero", 0), content("one", 1))),
@@ -68,8 +68,59 @@ class InlineRootPayloadSelectionTest {
             .getDeclaredMethod("inlineListItems", ai.gravityfield.gravity_sdk.network.ContentResponse::class.java)
             .apply { isAccessible = true }
         val items = method.invoke(null, response) as List<*>
-        assertEquals(1, items.size)
-        val getter = items.single()!!.javaClass.getDeclaredMethod("getContent").apply { isAccessible = true }
-        assertEquals(first, getter.invoke(items.single()))
+        assertEquals(2, items.size)
+        val getter = items.first()!!.javaClass.getDeclaredMethod("getContent").apply { isAccessible = true }
+        assertEquals(listOf(first, content("second")), items.map { getter.invoke(it) })
+    }
+
+    @Test fun listSortsAllPayloadsAndCampaignsStablyWithMissingIndexZero() {
+        fun indexed(id: String, index: Int?) = content(id).copy(variables =
+            ai.gravityfield.gravity_sdk.models.Variables.fromJson(mapOf("index" to index)))
+        val response = ai.gravityfield.gravity_sdk.network.ContentResponse(null, listOf(
+            campaign(listOf(indexed("last", 9), indexed("zero-a", null)), listOf(indexed("first", -2))),
+            campaign(listOf(indexed("zero-b", 0), indexed("middle", 2))),
+        ))
+        val method = Class.forName("ai.gravityfield.gravity_sdk.ui.GravityInlineListViewKt")
+            .getDeclaredMethod("inlineListItems", ai.gravityfield.gravity_sdk.network.ContentResponse::class.java)
+            .apply { isAccessible = true }
+        val items = method.invoke(null, response) as List<*>
+        val getter = items.first()!!.javaClass.getDeclaredMethod("getContent").apply { isAccessible = true }
+        assertEquals(listOf("first", "zero-a", "zero-b", "middle", "last"), items.map { (getter.invoke(it) as CampaignContent).contentId })
+    }
+
+    @Test fun listRejectsEachInvalidRootIndependently() {
+        val invalid = content("empty").copy(products = ai.gravityfield.gravity_sdk.models.Products("s", false, null, null, null, null))
+        val response = ai.gravityfield.gravity_sdk.network.ContentResponse(null, listOf(campaign(listOf(invalid, content("valid")))))
+        val method = Class.forName("ai.gravityfield.gravity_sdk.ui.GravityInlineListViewKt")
+            .getDeclaredMethod("inlineListItems", ai.gravityfield.gravity_sdk.network.ContentResponse::class.java)
+            .apply { isAccessible = true }
+        assertEquals(1, (method.invoke(null, response) as List<*>).size)
+    }
+
+    @Test fun listRegistersEveryCardClaimAndRetainsIndependentPlacementCopies() {
+        val response = ai.gravityfield.gravity_sdk.network.ContentResponse(null, listOf(
+            campaign(listOf(content("first"), content("second")), listOf(content("third"))),
+        ))
+        val a = response.preparingInlineVisibility()
+        val b = response.preparingInlineVisibility()
+        a.registerInlineVisibleImpressions(list = true)
+        b.registerInlineVisibleImpressions(list = true)
+        for (placement in listOf(a, b)) {
+            val contents = placement.data.single().payload.flatMap { it.contents }
+            contents.forEach {
+                assertEquals(ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim.HostReport.FIRST,
+                    it.inlineVisibleImpression.claimHost().report)
+            }
+            placement.registerInlineVisibleImpressions(list = true)
+            contents.forEach {
+                assertEquals(ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim.HostReport.DUPLICATE,
+                    it.inlineVisibleImpression.claimHost().report)
+            }
+            placement.registerInlineVisibleImpressions(list = true, reset = true)
+            contents.forEach {
+                assertEquals(ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim.HostReport.FIRST,
+                    it.inlineVisibleImpression.claimHost().report)
+            }
+        }
     }
 }
