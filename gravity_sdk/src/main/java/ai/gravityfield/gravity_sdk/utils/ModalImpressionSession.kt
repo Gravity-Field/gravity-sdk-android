@@ -13,17 +13,20 @@ internal class ModalImpressionSession(private val enqueueImpression: () -> Boole
     private var appeared = false
     private var attachments = 0
     private var abandoned = false
+    private var enqueueInFlight = false
+    private var pendingAbandon: (() -> Unit)? = null
 
     /** Public owner invalidation cancels both queued frame detection and close fallback. */
     @Synchronized fun invalidate() { abandoned = true }
 
-    @Synchronized fun attach() { attachments++ }
-    @Synchronized fun detach(abandon: () -> Unit) {
-        attachments--
-        if (attachments == 0 && !hasFired) {
-            abandoned = true
-            abandon()
+    @Synchronized fun attach() { attachments++; pendingAbandon = null }
+    fun detach(abandon: () -> Unit) {
+        val shouldAbandon = synchronized(this) {
+            attachments--
+            if (attachments == 0 && enqueueInFlight) pendingAbandon = abandon
+            (attachments == 0 && !hasFired).also { if (it) abandoned = true }
         }
+        if (shouldAbandon) abandon()
     }
 
     @Synchronized fun frameDrawn(active: Boolean) {
@@ -34,25 +37,41 @@ internal class ModalImpressionSession(private val enqueueImpression: () -> Boole
     val isAbandoned: Boolean get() = synchronized(this) { abandoned }
 
     /** Keep appeared windows across backgrounding, even if WRIMP could not be queued. */
-    @Synchronized fun background(closeUnconfirmed: () -> Unit) {
-        if (hasFired || appeared || abandoned) return
-        abandoned = true
-        closeUnconfirmed()
+    fun background(closeUnconfirmed: () -> Unit) {
+        val shouldClose = synchronized(this) {
+            if (hasFired || appeared || abandoned) false
+            else { abandoned = true; true }
+        }
+        if (shouldClose) closeUnconfirmed()
     }
 
-    @Synchronized fun contentFrame(active: Boolean) {
-        if (!active || abandoned) return
-        appeared = true
-        fire()
+    fun contentFrame(active: Boolean) {
+        val shouldFire = synchronized(this) {
+            if (!active || abandoned) false
+            else { appeared = true; fired.compareAndSet(false, true).also { if (it) enqueueInFlight = true } }
+        }
+        if (shouldFire) fire()
     }
 
-    @Synchronized fun explicitClose() {
-        if (appeared && !abandoned) fire()
+    fun explicitClose() {
+        val shouldFire = synchronized(this) {
+            (appeared && !abandoned && fired.compareAndSet(false, true)).also { if (it) enqueueInFlight = true }
+        }
+        if (shouldFire) fire()
     }
 
+    // Never invoke SDK callbacks while holding this monitor: they may acquire the presentation gate.
     private fun fire() {
-        if (!fired.compareAndSet(false, true)) return
         // Acceptance stages memory protection; the SDK persists asynchronously before sending.
-        if (!enqueueImpression()) fired.set(false)
+        val accepted = enqueueImpression()
+        val abandon = synchronized(this) {
+            enqueueInFlight = false
+            if (!accepted) fired.set(false)
+            val callback = pendingAbandon.takeIf { !accepted && attachments == 0 }
+            if (callback != null) abandoned = true
+            pendingAbandon = null
+            callback
+        }
+        abandon?.invoke()
     }
 }

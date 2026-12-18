@@ -4,6 +4,55 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModalImpressionSessionTest {
+    @Test fun lastDetachDuringRejectedEnqueueReleasesReservation() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val abandons = java.util.concurrent.atomic.AtomicInteger()
+        val opening = ModalImpressionSession {
+            entered.countDown()
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            false
+        }
+        opening.attach()
+        val frame = Thread { opening.contentFrame(true) }.apply { isDaemon = true }
+        try {
+            frame.start()
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            opening.detach { abandons.incrementAndGet() }
+            assertEquals(0, abandons.get())
+            release.countDown(); frame.join(5000)
+            assertFalse(frame.isAlive)
+            assertEquals("Rejected enqueue must release the detached opening", 1, abandons.get())
+            assertTrue(opening.isAbandoned)
+            assertFalse(opening.hasFired)
+        } finally { release.countDown() }
+    }
+
+    @Test fun userInvalidationCannotDeadlockWithFirstFrame() {
+        val gate = InAppPresentationGate()
+        val gateHeld = java.util.concurrent.CountDownLatch(1)
+        val enqueueEntered = java.util.concurrent.CountDownLatch(1)
+        val opening = ModalImpressionSession {
+            enqueueEntered.countDown()
+            gate.scoped { true }
+        }
+        val invalidator = Thread {
+            gate.scoped {
+                gateHeld.countDown()
+                check(enqueueEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                opening.invalidate()
+            }
+        }.apply { isDaemon = true }
+        val frame = Thread { opening.contentFrame(true) }.apply { isDaemon = true }
+        invalidator.start()
+        assertTrue(gateHeld.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        frame.start()
+        invalidator.join(2000)
+        frame.join(2000)
+        assertFalse("User invalidation and first frame deadlocked", invalidator.isAlive || frame.isAlive)
+        assertTrue(opening.hasFired)
+    }
+
     private fun fastClose(delayMillis: Long) = kotlinx.coroutines.runBlocking {
         var count = 0
         var acceptedBeforeDismiss = false
