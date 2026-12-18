@@ -554,6 +554,21 @@ class AnchorFetchContractTest {
         }
     }
 
+    @Test fun selectorSkipsEmptyFirstVariation() = runBlocking {
+        ChooseSdkHarness().use { h ->
+            val response = JSONObject(ChooseSdkHarness.CONTENT)
+            val campaign = response.getJSONArray("data").getJSONObject(0)
+            val usable = campaign.getJSONArray("payload").getJSONObject(0)
+            val empty = JSONObject(usable.toString()).put("campaignId", "empty").put("contents", org.json.JSONArray())
+            campaign.put("payload", org.json.JSONArray().put(empty).put(usable))
+            withResponse(h, { response.toString() to HttpStatusCode.OK }) {
+                val pending = async(Dispatchers.Unconfined) { h.sdk.fetchAnchorContent(h.activity.get(), "a") }
+                h.until { h.batcher.pendingCount == 1 }; h.advance(10); h.until { pending.isCompleted }; pending.await()
+                assertEquals(listOf("review-content"), h.prepared.toList())
+            }
+        }
+    }
+
     @Test fun unregisteredSelectorStillPreparesEligibleNonTooltipDelivery() = runBlocking {
         ChooseSdkHarness().use { h ->
             assertNull(AnchorRegistry.get("a"))

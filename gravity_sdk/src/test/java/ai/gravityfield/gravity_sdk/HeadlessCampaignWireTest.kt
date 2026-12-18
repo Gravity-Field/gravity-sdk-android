@@ -112,6 +112,31 @@ class HeadlessCampaignWireTest {
         { sdk.trackViewNoShow(page) }, { sdk.triggerEventNoShow(events, page) },
     )
 
+    @Test fun unmatchedCampaignGettersKeepServerResponse() = runBlocking {
+        contents["B"] = content("alias")
+        val responses = listOf(sdk.getContentByCampaignId("B", page), sdk.getContentByCampaignIdWithDetails("B", page)?.data)
+        assertEquals("Unmatched identifiers must preserve both public getters", listOf(listOf("alias"), listOf("alias")),
+            responses.map { it!!.data.flatMap { it.payload }.map { it.campaignId } })
+    }
+
+    @Test fun noShowChoosesRequestedVariationAndKeepsSiblingSteps() = runBlocking {
+        campaigns("B" to 1)
+        val answer = JSONObject(contentWithLoad("B"))
+        val campaign = answer.getJSONArray("data").getJSONObject(0)
+        val selected = campaign.getJSONArray("payload").getJSONObject(0)
+        val sibling = JSONObject(contentWithLoad("A", step = "2")).getJSONArray("data").getJSONObject(0).getJSONArray("payload").getJSONObject(0)
+        campaign.put("payload", org.json.JSONArray().put(sibling).put(selected))
+        contents["B"] = answer.toString()
+        for (fetch in noShowFetches()) {
+            val response = fetch()
+            assertNotNull("The requested B root must survive a rootless first variation", response)
+            assertEquals("B", response!!.data.data.single().payload.first().campaignId)
+            assertEquals(setOf("A", "B"), response.data.data.single().payload.map { it.campaignId }.toSet())
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("content-B", "content-A", "content-B", "content-A"), callbacks.filterIsInstance<ContentLoadEvent>().map { it.content.contentId })
+    }
+
     @Test fun standardEventWireBodiesOmitAbsentOptionalFieldsAndKeepEventTime() = runBlocking {
         sdk.isFetchContentOnTrack = false
         sdk.triggerEventNoShow(listOf(

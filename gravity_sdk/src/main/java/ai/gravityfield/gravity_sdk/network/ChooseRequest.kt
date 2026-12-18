@@ -68,3 +68,12 @@ internal fun parseChooseBatchResponse(body: String): ContentResponse {
     }
     return ContentResponse(user, campaigns)
 }
+
+/** Keep every variation available for OPEN_STEP while making the requested root authoritative. */
+internal fun ContentResponse.selectRequestedVariation(campaignId: String): ContentResponse {
+    val selectedCampaign = data.firstOrNull { campaign -> campaign.payload.any { it.campaignId == campaignId } }
+        ?: return this
+    val selected = selectedCampaign.payload.first { it.campaignId == campaignId }
+    val primary = selectedCampaign.copy(payload = listOf(selected) + selectedCampaign.payload.filter { it !== selected })
+    return copy(data = listOf(primary) + data.filter { it !== selectedCampaign })
+}

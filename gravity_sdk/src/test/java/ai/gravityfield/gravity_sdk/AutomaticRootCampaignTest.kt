@@ -29,7 +29,9 @@ class AutomaticRootCampaignTest {
     @Test fun trackViewSkipsCampaignWithoutARoot() = exercise(false, false)
     @Test fun triggerEventSkipsCampaignWithoutARoot() = exercise(true, false)
 
-    private fun exercise(event: Boolean, malformedRoot: Boolean) = runBlocking {
+    @Test fun automaticShowUsesRequestedVariationAfterEmptySibling() = exercise(false, false, siblingVariation = true)
+
+    private fun exercise(event: Boolean, malformedRoot: Boolean, siblingVariation: Boolean = false) = runBlocking {
         val reporting = GravitySDK.instance.errorReportingEnabled
         GravitySDK.instance.errorReportingEnabled = false
         UserIdTestProcess.start()
@@ -65,7 +67,10 @@ class AutomaticRootCampaignTest {
                 } else contents.put(content("B", renderable).put("placeholderId", "automatic-slot"))
                 val payload = JSONObject().put("campaignId", id).put("experienceId", "e")
                     .put("variationId", "v").put("decisionId", "d").put("contents", contents)
-                200 to JSONObject().put("data", JSONArray().put(JSONObject().put("payload", JSONArray().put(payload)))).toString()
+                200 to JSONObject().put("data", JSONArray().put(JSONObject().put("payload", JSONArray().apply {
+                    if (siblingVariation && id == "B") put(JSONObject(payload.toString()).put("campaignId", "foreign").put("contents", JSONArray()))
+                    put(payload)
+                }))).toString()
             } else 200 to "{}"
         }.also { it.start() }
         val page = PageContext(ContextType.OTHER, emptyList(), "/root")

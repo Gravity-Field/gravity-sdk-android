@@ -52,6 +52,7 @@ import ai.gravityfield.gravity_sdk.models.internal.InlineViewCache
 import ai.gravityfield.gravity_sdk.models.internal.InlineViewCacheStore
 import ai.gravityfield.gravity_sdk.models.internal.ScrollPosition
 import ai.gravityfield.gravity_sdk.models.internal.ScrollProvider
+import ai.gravityfield.gravity_sdk.network.selectRequestedVariation
 import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.network.CampaignIdsResponse
 import ai.gravityfield.gravity_sdk.network.ContentResponse
@@ -1014,8 +1015,15 @@ class GravitySDK private constructor(
                     continue
                 }
                 if(isPresentationLocked) { deferForUnlock();return }
-                val campaign = response?.data?.firstOrNull() ?: return
-                val payload = campaign.payload.firstOrNull() ?: return
+                val selection = response?.data?.asSequence()?.flatMap { candidate ->
+                    candidate.payload.asSequence().map { candidate to it }
+                }?.firstOrNull { (_, variation) ->
+                    variation.contents.firstOrNull { it.step == null }?.let {
+                        !it.variables?.elements.isNullOrEmpty() && it.deliveryMethod !in listOf(DeliveryMethod.INLINE, DeliveryMethod.UNKNOWN)
+                    } == true
+                } ?: return
+                val payload = selection.second
+                val campaign = selection.first.copy(payload = listOf(payload) + selection.first.payload.filter { it !== payload })
                 val root = payload.contents.firstOrNull { it.step == null } ?: return
                 if(root.deliveryMethod!=DeliveryMethod.TOOLTIP && token!=null && !token.current()) return
                 if (root.variables?.elements.isNullOrEmpty() || root.deliveryMethod in listOf(DeliveryMethod.INLINE,DeliveryMethod.UNKNOWN)) return
@@ -1668,7 +1676,7 @@ class GravitySDK private constructor(
         requireInitialized()
         if (GravitySDK.instance !== this) return null
         val config = SdkConfiguration.snapshot
-        val response = repository.chooseByCampaignId(campaignId, config.options, config.contentSettings, currentUser, pageContext, rules, presentation) ?: return null
+        val response = repository.chooseByCampaignId(campaignId, config.options, config.contentSettings, currentUser, pageContext, rules, presentation)?.selectRequestedVariation(campaignId) ?: return null
         return presentationGate.scoped {
             if (!sessions.isCurrent(currentUser)) return@scoped null
             val hasAutomaticRoot = response.data.firstOrNull()?.payload?.firstOrNull()?.contents?.any { it.step == null } == true
@@ -1715,7 +1723,7 @@ class GravitySDK private constructor(
             identity = currentUser,
             pageContext = pageContext,
             rules = rules,
-        ) ?: return null
+        )?.let { it.copy(data = it.data.selectRequestedVariation(campaignId)) } ?: return null
         return presentationGate.scoped {
             if (!sessions.isCurrent(currentUser)) return@scoped null
             if (notifyContentLoaded) sendContentLoaded(response.data)

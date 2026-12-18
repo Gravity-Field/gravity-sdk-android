@@ -181,8 +181,10 @@ class ChooseRulesWireTest {
         val barrier = AtomicReference<CyclicBarrier?>(null)
         withServer(respond = { body ->
             barrier.get()?.await(5, TimeUnit.SECONDS)
-            val tag = minPrice(body.getJSONArray("data").getJSONObject(0))
-            """{"user":{"uid":"u","ses":"s"},"data":[{"selector":"recs","payload":[{"campaignId":"c-$tag","experienceId":"e","variationId":"v","decisionId":"d","contents":[{"contentId":"content-$tag","contentType":"native","deliveryMethod":"inline"}]}]}]}"""
+            val item = body.getJSONArray("data").getJSONObject(0)
+            val tag = minPrice(item)
+            val campaignId = item.optString("campaignId").ifEmpty { "c-$tag" }
+            """{"user":{"uid":"u","ses":"s"},"data":[{"selector":"recs","payload":[{"campaignId":"$campaignId","experienceId":"e","variationId":"v","decisionId":"d","contents":[{"contentId":"content-$tag","contentType":"native","deliveryMethod":"inline"}]}]}]}"""
         }) { sdk, bodies, _ ->
             val page = PageContext(ContextType.CATEGORY, listOf("shoes"), "catalog")
             fun price(min: String) = listOf(priceRule.copy(conditions = listOf(
