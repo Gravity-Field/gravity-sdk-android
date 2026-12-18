@@ -1,11 +1,17 @@
 package ai.gravityfield.gravity_sdk.session
 
 import ai.gravityfield.gravity_sdk.models.User
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 
 /** Called under SessionManager's lock; request/in-app ownership remains independent. */
 internal class InlineIdentity {
     private var sequence = 0L
-    var version = 0L
+    var version by mutableStateOf(0L)
+        private set
+    // Rendering follows confirmed owners, while version also protects the temporary anonymous bridge.
+    var placementVersion by mutableStateOf(0L)
         private set
     private data class Candidate(val user: User, val version: Long)
     private var candidate: Candidate? = null
@@ -24,10 +30,15 @@ internal class InlineIdentity {
     fun setUser(user: User) {
         version = candidate?.takeIf { it.user == user }?.version ?: ++sequence
         candidate = null
+        placementVersion = version
     }
-    fun sealAnonymous() { candidate = null }
+    fun sealAnonymous() {
+        candidate = null
+        placementVersion = version
+    }
     fun invalidate() {
         candidate = null
         version = ++sequence
+        placementVersion = version
     }
 }

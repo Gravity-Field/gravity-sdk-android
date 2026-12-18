@@ -22,6 +22,7 @@ import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import java.util.UUID
 
 internal data class InlineRecreationSelection(val selector: String, val page: PageContext?, val rules: List<RtRule>?, val placeholderId: String? = null)
+internal fun InlineRecreationEntry.isCurrentIdentity(): Boolean = validFor(GravitySDK.instance.inlineIdentityVersion)
 internal class InlineRecreationEntry internal constructor(val selection: InlineRecreationSelection, version: Long?) {
     data class Snapshot(val response: ContentResponse?, val version: Long?)
     private var ownerVersion = version

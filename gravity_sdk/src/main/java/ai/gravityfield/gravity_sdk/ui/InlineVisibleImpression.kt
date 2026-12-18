@@ -26,7 +26,7 @@ internal fun InlineVisibleImpression(
         onImpression = {},
         onVisible = { ContentEventService.instance.sendInlineVisibleImpression(content, campaign) },
         canNotify = {
-            recreation.singleVisibility === load && view.windowVisibility == View.VISIBLE &&
+            recreation.isCurrentIdentity() && recreation.singleVisibility === load && view.windowVisibility == View.VISIBLE &&
                 view.findViewTreeLifecycleOwner()?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) != false
         },
         batchVisibility = true,

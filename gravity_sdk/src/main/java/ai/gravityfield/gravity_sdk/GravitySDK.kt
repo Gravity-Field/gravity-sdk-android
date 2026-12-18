@@ -738,6 +738,9 @@ class GravitySDK private constructor(
 
     internal fun userIdentitySnapshot(): SessionManager.Request = sessions.snapshot()
     internal fun inlineUserIdentitySnapshot(): SessionManager.Request = sessions.inlineSnapshot()
+    internal val inlineIdentityVersion: Long get() = sessions.inlineVersion()
+    internal val inlinePlacementVersion: Long get() = sessions.inlinePlacementVersion()
+    internal val inlineIsActive: Boolean get() = !headlessDisposed && _instance === this
     internal fun withCurrentUser(
         identity: SessionManager.Request,
         stale: () -> Unit,
@@ -1398,12 +1401,12 @@ class GravitySDK private constructor(
         inlinePlacement: Boolean,
     ): ContentResponse? {
         requireInitialized()
-        if (GravitySDK.instance !== this) return null
+        if (GravitySDK.instance !== this || inlinePlacement && !inlineIsActive) return null
         val identity = sessions.snapshot()
         val config = SdkConfiguration.snapshot
         val response = repository.chooseBySelector(selector, config.options, config.contentSettings, identity, pageContext, rules) ?: return null
         return presentationGate.scoped {
-            if (!sessions.isCurrent(identity)) return@scoped null
+            if (inlinePlacement && !inlineIsActive || !sessions.isCurrent(identity)) return@scoped null
             val accepted = if (inlinePlacement) response.preparingInlineVisibility() else response
             if (inlinePlacement) accepted.registerInlineVisibleImpressions()
             sendContentLoaded(accepted)
@@ -1761,7 +1764,7 @@ class GravitySDK private constructor(
         inlinePlacement: Boolean,
     ): ContentResponse? {
         requireInitialized()
-        if (GravitySDK.instance !== this) return null
+        if (GravitySDK.instance !== this || inlinePlacement && !inlineIsActive) return null
         val identity = sessions.snapshot()
         val config = SdkConfiguration.snapshot
         val response = repository.chooseByGroup(
@@ -1773,7 +1776,7 @@ class GravitySDK private constructor(
             rules = rules,
         ) ?: return null
         return presentationGate.scoped {
-            if (!sessions.isCurrent(identity)) return@scoped null
+            if (inlinePlacement && !inlineIsActive || !sessions.isCurrent(identity)) return@scoped null
             val accepted = if (inlinePlacement) response.preparingInlineVisibility() else response
             if (inlinePlacement) accepted.registerInlineVisibleImpressions(list = true)
             sendContentLoaded(accepted)

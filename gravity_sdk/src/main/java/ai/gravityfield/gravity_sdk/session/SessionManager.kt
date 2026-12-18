@@ -68,6 +68,7 @@ internal class SessionManager(
             eventIdentityLocked(), inlineIdentityVersion = inlineIdentity.version)
     }
     fun inlineVersion(): Long = synchronized(lock) { inlineIdentity.version }
+    fun inlinePlacementVersion(): Long = synchronized(lock) { inlineIdentity.placementVersion }
     /** Observing an anonymous inline owner ends the pending custom-user reinitialization bridge. */
     fun inlineSnapshot(): Request = synchronized(lock) {
         if (custom == null) inlineIdentity.sealAnonymous()

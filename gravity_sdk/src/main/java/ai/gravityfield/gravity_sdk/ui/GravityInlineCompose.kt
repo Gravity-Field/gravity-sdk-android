@@ -52,7 +52,7 @@ fun GravityInlineCompose(
     rules: List<RtRule>?,
 ) {
     // A new rules selection starts a fresh placement: the previous request, content and impression are dropped.
-    key(selector, pageContext, rules) {
+    key(selector, pageContext, rules, GravitySDK.instance.inlinePlacementVersion) {
         InlineComposePlacement(modifier, selector, pageContext, loader, rules)
     }
 }
@@ -82,6 +82,7 @@ private fun InlineComposePlacement(
             else restoredContent?.variables?.frameUI?.container?.style?.size?.height)
     }
 
+    val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(selector, rules, recreation) {
         if (recreation.snapshot() == null) campaign = null
 
@@ -89,6 +90,7 @@ private fun InlineComposePlacement(
         withContext(Dispatchers.IO) {
             var loadedVersion: Long? = null
             sdk.loadInlineContent(
+                placementVersion = placementVersion,
                 load = { identity ->
                     loadedVersion = identity.inlineIdentityVersion
                     val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
@@ -144,8 +146,9 @@ private fun InlineComposePlacement(
                 val context = LocalContext.current
 
                 val impressionKey = recreation.impressionKey
-                LaunchedEffect(impressionKey) {
-                    if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign!!)
+                val currentIdentity = recreation.isCurrentIdentity()
+                LaunchedEffect(impressionKey, currentIdentity) {
+                    if (recreation.isCurrentIdentity() && recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign!!)
                 }
 
                 InlineVisibleImpression(recreation, content, campaign!!) {
@@ -207,6 +210,7 @@ private fun InlineComposePlacement(
                                     content,
                                     campaign!!,
                                     context,
+                                    acceptsClick = { recreation.isCurrentIdentity() },
                                 )
                             }
                         )

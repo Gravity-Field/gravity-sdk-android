@@ -147,7 +147,7 @@ class GravityInlineListView @JvmOverloads constructor(
     @Composable
     override fun Content() {
         // A new rules selection starts a fresh placement without the previous request or content.
-        key(groupSelector, inlineRules, placementPageContext) {
+        key(groupSelector, inlineRules, placementPageContext, GravitySDK.instance.inlinePlacementVersion) {
             val pageContextProvider = remember { PageContextProvider().apply { placementPageContext?.let(::provide) } }
             GravityListView(
                 groupSelector,
@@ -195,6 +195,7 @@ private fun GravityListView(
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
+    val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(groupSelector, rules, recreation) {
         pageContextProvider.setListener {
             pageContext = it
@@ -206,6 +207,7 @@ private fun GravityListView(
                 var loadedVersion: Long? = null
                 var resetVisibleImpressions = false
                 sdk.loadInlineContent(
+                    placementVersion = placementVersion,
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         pendingImpressions = InlineListImpressions()
@@ -294,7 +296,7 @@ private fun GravityListView(
                         },
                     )
                 ) {
-                    ItemListView(items!!, cardImpressions)
+                    ItemListView(items!!, cardImpressions, recreation)
                 }
             }
         }
@@ -315,6 +317,7 @@ private data class InlineListViewItem(
 private fun ItemListView(
     items: List<InlineListViewItem>,
     cardImpressions: InlineListImpressions,
+    recreation: InlineRecreationEntry,
 ) {
     val scrollProvider = LocalScrollProvider.current
     val listState = rememberLazyListState(
@@ -344,8 +347,9 @@ private fun ItemListView(
             CompositionLocalProvider(LocalPresentationAnalytics provides cardImpressions.productAnalytics("$index:${item.content.contentId}")) {
             InlineListCardImpressions(cardImpressions, "$index:${item.content.contentId}",
                 onImpression = { if (listEventConfigured(item.content, item.content.variables?.onImpression)) ContentEventService.instance.sendContentImpression(item.content, item.campaign) },
-                onVisible = { if (listEventConfigured(item.content, item.content.variables?.onVisibleImpression)) ContentEventService.instance.sendInlineListVisibleImpression(item.content, item.campaign) }) {
-                ItemView(item)
+                onVisible = { if (listEventConfigured(item.content, item.content.variables?.onVisibleImpression)) ContentEventService.instance.sendInlineListVisibleImpression(item.content, item.campaign) },
+                canNotify = { recreation.isCurrentIdentity() }) {
+                ItemView(item, recreation)
             }
             }
         }
@@ -355,6 +359,7 @@ private fun ItemListView(
 @Composable
 private fun ItemView(
     item: InlineListViewItem,
+    recreation: InlineRecreationEntry,
 ) {
     val campaign = item.campaign
     val content = item.content
@@ -435,6 +440,7 @@ private fun ItemView(
                         content,
                         campaign,
                         context,
+                        acceptsClick = { recreation.isCurrentIdentity() },
                     )
                 }
             )

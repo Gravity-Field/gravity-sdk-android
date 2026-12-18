@@ -12,14 +12,17 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal suspend fun <T> GravitySDK.loadInlineContent(
+    placementVersion: Long? = null,
     awaitActive: suspend () -> Unit = {},
     load: suspend (SessionManager.Request) -> T,
     loaded: (T) -> Unit,
     failed: (SessionManager.Request, Throwable) -> Unit,
 ) {
+    fun currentPlacement() = inlineIsActive && (placementVersion == null || inlinePlacementVersion == placementVersion)
     while (true) {
         currentCoroutineContext().ensureActive()
         awaitActive()
+        if (!currentPlacement()) return
         val identity = inlineUserIdentitySnapshot()
         val result = try {
             Result.success(load(identity))
@@ -29,6 +32,7 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
             Result.failure(error)
         }
         val accepted = withContext(Dispatchers.Main) {
+            if (!currentPlacement()) return@withContext true
             var applied = false
             withCurrentUser(identity, stale = {}) {
                 val failure = result.exceptionOrNull() ?: try {

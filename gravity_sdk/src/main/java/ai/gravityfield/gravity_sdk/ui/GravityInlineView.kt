@@ -133,7 +133,7 @@ class GravityInlineView @JvmOverloads constructor(
     @Composable
     override fun Content() {
         // Context and rules changes replace the placement, including its request and impression.
-        key(inlineRules, inlinePageContext) {
+        key(inlineRules, inlinePageContext, GravitySDK.instance.inlinePlacementVersion) {
             val pageContextProvider = remember {
                 PageContextProvider().apply { inlinePageContext?.let(::provide) }
             }
@@ -178,6 +178,7 @@ private fun GravityView(
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
+    val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(selector, rules, recreation) {
         pageContextProvider.setListener {
             pageContext = it
@@ -188,6 +189,7 @@ private fun GravityView(
                 var loadedVersion: Long? = null
                 var visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
                 sdk.loadInlineContent(
+                    placementVersion = placementVersion,
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
@@ -278,8 +280,9 @@ private fun GravityView(
                 )?.scrollPosition
 
                 val impressionKey = recreation.impressionKey
-                LaunchedEffect(content.contentId, impressionKey) {
-                    if (recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign)
+                val currentIdentity = recreation.isCurrentIdentity()
+                LaunchedEffect(content.contentId, impressionKey, currentIdentity) {
+                    if (recreation.isCurrentIdentity() && recreation.claimImpression(impressionKey)) ContentEventService.instance.sendContentImpression(content, campaign)
                 }
 
                 InlineVisibleImpression(recreation, content, campaign) {
@@ -353,6 +356,7 @@ private fun GravityView(
                                         content,
                                         campaign,
                                         context,
+                                        acceptsClick = { recreation.isCurrentIdentity() },
                                     )
                                 }
                             )
