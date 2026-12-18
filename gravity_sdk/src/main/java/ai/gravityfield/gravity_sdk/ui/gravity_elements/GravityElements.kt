@@ -56,7 +56,7 @@ internal fun ColumnScope.GravityElements(
                 GravityButton(it,onClickCallback,item,enabled=enabled)
             }
             ElementType.WEBVIEW -> GravityWebview(it)
-            ElementType.SPACER -> Spacer(modifier = Modifier.weight(it.style.weight ?: 1f))
+            ElementType.SPACER -> Spacer(modifier = (it.style.weight ?: 1f).takeIf { weight -> weight.isFinite() && weight > 0f }?.let { weight -> Modifier.weight(weight) } ?: Modifier)
             ElementType.PRODUCTS_CONTAINER -> {
                 // No products: neither a row nor a grid takes space, as on iOS/Flutter.
                 val slots = products?.slots
@@ -103,7 +103,7 @@ internal fun ColumnScope.GravityElementsInCard(
             ElementType.TEXT -> GravityText(it, itemClick, item)
             ElementType.BUTTON -> GravityButton(it, itemClick, item, enabled=it.onClick?.action != Action.SUBMIT_FORM)
             ElementType.WEBVIEW -> GravityWebview(it)
-            ElementType.SPACER -> Spacer(modifier = Modifier.weight(it.style.weight ?: 1f))
+            ElementType.SPACER -> Spacer(modifier = (it.style.weight ?: 1f).takeIf { weight -> weight.isFinite() && weight > 0f }?.let { weight -> Modifier.weight(weight) } ?: Modifier)
             else -> {}
         }
     }

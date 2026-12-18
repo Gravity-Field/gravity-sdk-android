@@ -49,12 +49,19 @@ internal object ParseUtils {
         }?.takeIf { it.isFinite() }
     }
 
+    // Keep dimensions and paired padding safely within Compose packed constraints in pixels.
+    // Finite Doubles can also overflow during Float conversion.
+    fun parseLayoutDimension(value: Any?): Double? = parseDimension(value)
+        ?.takeIf { it.toFloat().isFinite() }?.coerceIn(0.0,
+            8192.0 / runCatching { android.content.res.Resources.getSystem().displayMetrics.density }
+                .getOrDefault(1f).coerceAtLeast(1f))
+
     fun parseFontSize(fontSize: Any?): TextUnit? {
         if (fontSize == null) return null
 
         return when (fontSize) {
-            is Int -> fontSize.sp
-            is Double -> fontSize.sp
+            is Int -> fontSize.takeIf { it >= 0 }?.sp
+            is Double -> fontSize.takeIf { it >= 0 && it.toFloat().isFinite() }?.sp
             else -> null
         }
     }

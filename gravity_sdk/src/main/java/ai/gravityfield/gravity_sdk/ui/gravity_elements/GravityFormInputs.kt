@@ -83,8 +83,8 @@ private fun Modifier.formMargin(s: Style) = s.margin?.let { padding(start=it.lef
 @Composable internal fun GravityRating(element: Element, session: FormSession, onClick: (OnClickModel)->Unit) {
     val input=element.formInput ?: return
     val style=element.formStyle["rating"] as? Map<*, *>
-    val size=ParseUtils.parseDimension(style?.get("itemSize"))?.takeIf { it.isFinite() && it >= 0 } ?: 36.0
-    val spacing=ParseUtils.parseDimension(style?.get("itemSpacing"))?.takeIf { it.isFinite() && it >= 0 } ?: 8.0
+    val size=ParseUtils.parseDimension(style?.get("itemSize"))?.takeIf { it >= 0 }?.let(ParseUtils::parseLayoutDimension) ?: 36.0
+    val spacing=ParseUtils.parseDimension(style?.get("itemSpacing"))?.takeIf { it >= 0 }?.let(ParseUtils::parseLayoutDimension) ?: 8.0
     val selectedColor=ParseUtils.parseColor(style?.get("selectedColor")) ?: Color(0xFFF5A623)
     val unselectedColor=ParseUtils.parseColor(style?.get("unselectedColor")) ?: Color(0xFFD9D9D9)
     val value=(session.state[input.attributeName] as? Number)?.toDouble() ?: 0.0

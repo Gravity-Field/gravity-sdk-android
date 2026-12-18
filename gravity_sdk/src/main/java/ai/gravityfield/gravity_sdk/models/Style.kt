@@ -44,7 +44,7 @@ data class Style(
                 backgroundFit = ParseUtils.parseBoxFit(json["backgroundFit"]),
                 pressColor = ParseUtils.parseColor(json["pressColor"]),
                 outlineColor = ParseUtils.parseColor(json["outlineColor"]),
-                cornerRadius = ParseUtils.parseDimension(json["cornerRadius"]),
+                cornerRadius = ParseUtils.parseLayoutDimension(json["cornerRadius"]),
                 size = json["size"]?.let { GravitySize.fromJson(it as Map<String, Any?>) },
                 margin = json["margin"]?.let { GravityMargin.fromJson(it as Map<String, Any?>) },
                 padding = json["padding"]?.let { GravityPadding.fromJson(it as Map<String, Any?>) },
@@ -82,8 +82,8 @@ data class GravitySize(
     companion object {
         fun fromJson(json: Map<String, Any?>): GravitySize {
             return GravitySize(
-                width = ParseUtils.parseDimension(json["width"]),
-                height = ParseUtils.parseDimension(json["height"])
+                width = ParseUtils.parseLayoutDimension(json["width"]),
+                height = ParseUtils.parseLayoutDimension(json["height"])
             )
         }
     }
@@ -98,10 +98,10 @@ data class GravityMargin(
     companion object {
         fun fromJson(json: Map<String, Any?>): GravityMargin {
             return GravityMargin(
-                left = ParseUtils.parseDimension(json["left"]) ?: 0.0,
-                right = ParseUtils.parseDimension(json["right"]) ?: 0.0,
-                top = ParseUtils.parseDimension(json["top"]) ?: 0.0,
-                bottom = ParseUtils.parseDimension(json["bottom"]) ?: 0.0
+                left = ParseUtils.parseLayoutDimension(json["left"]) ?: 0.0,
+                right = ParseUtils.parseLayoutDimension(json["right"]) ?: 0.0,
+                top = ParseUtils.parseLayoutDimension(json["top"]) ?: 0.0,
+                bottom = ParseUtils.parseLayoutDimension(json["bottom"]) ?: 0.0
             )
         }
     }
@@ -116,10 +116,10 @@ data class GravityPadding(
     companion object {
         fun fromJson(json: Map<String, Any?>): GravityPadding {
             return GravityPadding(
-                left = ParseUtils.parseDimension(json["left"]) ?: 0.0,
-                right = ParseUtils.parseDimension(json["right"]) ?: 0.0,
-                top = ParseUtils.parseDimension(json["top"]) ?: 0.0,
-                bottom = ParseUtils.parseDimension(json["bottom"]) ?: 0.0
+                left = ParseUtils.parseLayoutDimension(json["left"]) ?: 0.0,
+                right = ParseUtils.parseLayoutDimension(json["right"]) ?: 0.0,
+                top = ParseUtils.parseLayoutDimension(json["top"]) ?: 0.0,
+                bottom = ParseUtils.parseLayoutDimension(json["bottom"]) ?: 0.0
             )
         }
     }
@@ -246,7 +246,7 @@ data class GridSettings(
             ?.takeIf { it.isFinite() && it >= 1 && it <= 12 }?.toInt()
 
         private fun spacing(value: Any?): Double =
-            dimension(value)?.takeIf { it.isFinite() && it >= 0 } ?: 8.0
+            dimension(value)?.takeIf { it.isFinite() && it >= 0 }?.let(ParseUtils::parseLayoutDimension) ?: 8.0
 
         private fun dimension(value: Any?): Double? =
             (value as? Number)?.toDouble() ?: ParseUtils.parseDimension(value)
