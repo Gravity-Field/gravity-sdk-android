@@ -14,7 +14,6 @@ import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import android.annotation.SuppressLint
 import android.content.Context
 import android.util.AttributeSet
-import android.util.TypedValue
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -117,6 +116,7 @@ class GravityInlineView @JvmOverloads constructor(
     }
 
     private val xmlRecreation = InlineXmlRecreationBinding()
+    private val inlineHeight = InlineXmlHeight()
 
     override fun onAttachedToWindow() {
         xmlRecreation.attach(this, xmlRecreationSelection())
@@ -150,15 +150,7 @@ class GravityInlineView @JvmOverloads constructor(
                 rules = inlineRules,
                 recreation = rememberInlineXmlRecreationState(this@GravityInlineView, xmlRecreation, xmlRecreationSelection()),
             ) {
-                post {
-                    layoutParams = layoutParams.apply {
-                        height = TypedValue.applyDimension(
-                            TypedValue.COMPLEX_UNIT_DIP,
-                            it.toFloat(),
-                            resources.displayMetrics
-                        ).toInt()
-                    }
-                }
+                inlineHeight.update(this@GravityInlineView, it)
             }
         }
     }
@@ -177,7 +169,7 @@ private fun GravityView(
     pageContextProvider: PageContextProvider,
     rules: List<RtRule>?,
     recreation: InlineRecreationEntry,
-    changeHeight: (Double) -> Unit,
+    changeHeight: (Double?) -> Unit,
 ) {
     var result by remember { mutableStateOf(recreation.snapshot()?.response) }
     var pageContext by remember { mutableStateOf(recreation.selection.page) }
@@ -222,11 +214,7 @@ private fun GravityView(
                         val height = content?.variables?.frameUI?.container?.style?.size?.height
                         result = contentResponse
                         isLoading = false
-                        if (content == null) {
-                            changeHeight(0.0)
-                        } else if (height != null) {
-                            changeHeight(height)
-                        }
+                        changeHeight(if (content == null) 0.0 else height)
                     },
                     failed = { identity, _ ->
                         isLoading = false

@@ -7,3 +7,4 @@ import ai.gravityfield.gravity_sdk.network.Campaign
 internal fun Campaign?.inlineRootContent(): CampaignContent? = this?.payload?.asSequence()
     ?.flatMap { it.contents.asSequence() }
     ?.firstOrNull { it.step == null }
+    ?.takeIf { it.products == null || !it.products.slots.isNullOrEmpty() }

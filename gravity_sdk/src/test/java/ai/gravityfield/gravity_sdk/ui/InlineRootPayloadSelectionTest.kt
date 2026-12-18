@@ -14,6 +14,28 @@ class InlineRootPayloadSelectionTest {
     private fun campaign(vararg contents: List<CampaignContent>) = Campaign("slot",
         contents.mapIndexed { index, items -> CampaignVariation("campaign-$index", "e", "v", "d", items) })
 
+    @Test fun emptyProductsRejectSelectedRootWithoutFallingThrough() {
+        for (slots in listOf(null, emptyList<ai.gravityfield.gravity_sdk.models.Slot>())) {
+            val rejected = content("empty").copy(products = ai.gravityfield.gravity_sdk.models.Products("s", false, null, slots, null, null))
+            org.junit.Assert.assertNull(campaign(listOf(rejected, content("later"))).inlineRootContent())
+        }
+    }
+
+    @Test fun mixedContentWithEmptyProductsIsAlsoRejected() {
+        val mixed = CampaignContent.fromJson(mapOf(
+            "contentId" to "mixed", "contentType" to "native", "deliveryMethod" to "inline",
+            "products" to mapOf("strategyId" to "s", "fallback" to false, "slots" to emptyList<Any>()),
+            "variables" to mapOf("elements" to listOf(mapOf("type" to "text", "text" to "Mixed"))),
+        ))
+        org.junit.Assert.assertNull(campaign(listOf(mixed)).inlineRootContent())
+    }
+
+    @Test fun nonemptyProductsRemainEligible() {
+        val populated = content("products").copy(products = ai.gravityfield.gravity_sdk.models.Products("s", false, null,
+            listOf(ai.gravityfield.gravity_sdk.models.Slot(emptyMap(), false, 1, null, null)), null, null))
+        assertEquals(populated, campaign(listOf(populated)).inlineRootContent())
+    }
+
     @Test fun rootInLaterPayloadIsSelected() {
         val root = content("root")
         assertEquals(root, campaign(listOf(content("step", 1)), listOf(content("later-step", 2), root)).inlineRootContent())
@@ -39,6 +61,7 @@ class InlineRootPayloadSelectionTest {
         val first = content("first")
         val response = ai.gravityfield.gravity_sdk.network.ContentResponse(null, listOf(
             campaign(listOf(content("zero", 0), content("one", 1))),
+            campaign(listOf(content("empty").copy(products = ai.gravityfield.gravity_sdk.models.Products("s", false, null, emptyList(), null, null)))),
             campaign(listOf(content("step", 1)), listOf(first, content("second"))),
         ))
         val method = Class.forName("ai.gravityfield.gravity_sdk.ui.GravityInlineListViewKt")

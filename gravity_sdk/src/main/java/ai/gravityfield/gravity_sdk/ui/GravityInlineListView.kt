@@ -17,7 +17,6 @@ import ai.gravityfield.gravity_sdk.ui.gravity_elements.GravityElements
 import android.annotation.SuppressLint
 import android.content.Context
 import android.util.AttributeSet
-import android.util.TypedValue
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -131,6 +130,7 @@ class GravityInlineListView @JvmOverloads constructor(
     }
 
     private val xmlRecreation = InlineXmlRecreationBinding()
+    private val inlineHeight = InlineXmlHeight()
 
     override fun onAttachedToWindow() {
         xmlRecreation.attach(this, xmlRecreationSelection())
@@ -164,15 +164,7 @@ class GravityInlineListView @JvmOverloads constructor(
                 resetCachedImpressions = resetCachedImpressions,
                 onImpressionsAdopted = { resetCachedImpressions = false },
             ) {
-                post {
-                    layoutParams = layoutParams.apply {
-                        height = TypedValue.applyDimension(
-                            TypedValue.COMPLEX_UNIT_DIP,
-                            it.toFloat(),
-                            resources.displayMetrics
-                        ).toInt()
-                    }
-                }
+                inlineHeight.update(this@GravityInlineListView, it)
             }
         }
     }
@@ -193,7 +185,7 @@ private fun GravityListView(
     recreation: InlineRecreationEntry,
     resetCachedImpressions: Boolean,
     onImpressionsAdopted: () -> Unit,
-    changeHeight: (Double) -> Unit,
+    changeHeight: (Double?) -> Unit,
 ) {
     var items by remember { mutableStateOf(recreation.snapshot()?.let { inlineListItems(it.response) }) }
     var pageContext by remember { mutableStateOf(recreation.selection.page) }
@@ -240,6 +232,7 @@ private fun GravityListView(
                         onImpressionsAdopted()
                         isLoading = false
                         items = inlineListItems(contentResponse)
+                        changeHeight(if (items.isNullOrEmpty()) 0.0 else null)
                     },
                     failed = { identity, _ ->
                         isLoading = false
