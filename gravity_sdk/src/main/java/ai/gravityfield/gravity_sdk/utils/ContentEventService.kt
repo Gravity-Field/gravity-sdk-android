@@ -1,6 +1,7 @@
 package ai.gravityfield.gravity_sdk.utils
 
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim
 import ai.gravityfield.gravity_sdk.models.Action
 import ai.gravityfield.gravity_sdk.models.CampaignContent
 import ai.gravityfield.gravity_sdk.models.ContentActionModel
@@ -56,8 +57,8 @@ internal class ContentEventService private constructor() {
             sdk.callbackTrackingEvent(ContentVisibleImpressionEvent(content, campaign))
         }
         val onImpression = content.variables?.onVisibleImpression ?: return
-        val ticket = claim.claimSdk() ?: return
-        trackEngagement(onImpression, content, sdk.apiKey) { claim.release(ticket) }
+        val accepted = claim.claimSdk() ?: return
+        trackEngagement(onImpression, content, sdk.apiKey, accepted.delivery) { claim.release(accepted.ticket) }
     }
 
     /** Inline callbacks require an explicit known hook and a matching event, as on Flutter. */
@@ -66,8 +67,8 @@ internal class ContentEventService private constructor() {
         if (hook.action == Action.UNKNOWN || content.events?.any { it.type == hook.action } != true) return
         val claim = content.inlineVisibleImpression
         val sdk = GravitySDK.instance
-        claim.claimSdk()?.let { ticket ->
-            trackEngagement(hook, content, sdk.apiKey) { claim.release(ticket) }
+        claim.claimSdk()?.let { accepted ->
+            trackEngagement(hook, content, sdk.apiKey, accepted.delivery) { claim.release(accepted.ticket) }
         }
         if (!claim.claimSdkCallback()) return
         val callback = when (hook.action) {
@@ -125,7 +126,7 @@ internal class ContentEventService private constructor() {
             return
         }
         if (claim.report == ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim.HostReport.FIRST) {
-            trackEngagement(ContentActionModel(action), content, sdk.apiKey) { owner.release(claim.ticket) }
+            trackEngagement(ContentActionModel(action), content, sdk.apiKey, claim.delivery) { owner.release(claim.ticket) }
             return
         }
         scope.launch {
@@ -172,13 +173,17 @@ internal class ContentEventService private constructor() {
         contentAction: ContentActionModel,
         content: CampaignContent,
         apiKey: String,
+        delivery: InlineVisibleImpressionClaim.UrlDelivery? = null,
         failed: () -> Unit = {},
     ) {
         if (contentAction.action == Action.UNKNOWN) return
         content.events?.find { it.type == contentAction.action }?.let { event ->
             scope.launch {
                 try {
-                    GravityRepository.instance.trackEngagementEvent(event.urls, apiKey)
+                    if (delivery == null) GravityRepository.instance.trackEngagementEvent(event.urls, apiKey)
+                    else delivery.deliverUrls(event.urls) { url ->
+                        GravityRepository.instance.trackEngagementEvent(listOf(url), apiKey)
+                    }
                 } catch (error: CancellationException) {
                     failed()
                     throw error

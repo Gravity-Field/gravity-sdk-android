@@ -147,5 +147,5 @@ internal class VisibleImpressionStore private constructor(
     fun blocks(campaignId: String, identity: String?): Boolean = !loaded ||
         // Read staging first: publication writes entries before removing the staged copy.
         (staged + entries).any { it.campaignId == campaignId && protectionIdentity(it.identity) == protectionIdentity(identity) &&
-            now() - it.createdAtMillis < PROTECTION_MILLIS && it.terminalUrls.isEmpty() }
+            now() - it.createdAtMillis < PROTECTION_MILLIS && it.urls.isNotEmpty() }
 }

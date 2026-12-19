@@ -45,7 +45,7 @@ internal class VisibleImpressionDelivery(
             commit()
             for (old in evicted) discard(old) { true }
         }) { entries ->
-            val retained = entries.filterNot { queue.expired(it) || it.terminalUrls.isNotEmpty() }
+            val retained = entries.filterNot { queue.expired(it) || it.urls.isEmpty() }
                 .takeLast(VisibleImpressionStore.MAX_ENTRIES - 1)
             val retainedIds = retained.map { it.id }.toSet()
             evicted = entries.filterNot { it.id in retainedIds }
@@ -67,7 +67,7 @@ internal class VisibleImpressionDelivery(
         val queue = store ?: return
         queue.drain.withLock {
             persistStaged()
-            val expired = queue.all().filter { queue.expired(it) || it.terminalUrls.isNotEmpty() }
+            val expired = queue.all().filter { queue.expired(it) || it.urls.isEmpty() }
             if (expired.isNotEmpty()) {
                 val ids = expired.map { it.id }.toSet()
                 queue.update(publish = { commit ->
@@ -79,22 +79,20 @@ internal class VisibleImpressionDelivery(
             while (true) {
                 val entry = queue.all().firstOrNull { it.id !in processed } ?: break
                 processed += entry.id
-                if (queue.expired(entry) || entry.terminalUrls.isNotEmpty()) {
+                if (queue.expired(entry) || entry.urls.isEmpty()) {
                     finish(entry, false)
                     continue
                 }
                 for (url in entry.urls) {
                     var permanent = false
-                    if (!deliver(url, entry.id + url) { permanent = true }) {
-                        if (permanent) { finish(entry, false); break }
-                        continue
-                    }
+                    if (!deliver(url, entry.id + url) { permanent = true } && !permanent) continue
                     val remaining = queue.all().find { it.id == entry.id } ?: break
+                    val terminal = if (permanent) remaining.terminalUrls + url else remaining.terminalUrls
                     if (remaining.urls.size == 1) {
-                        finish(entry, true)
+                        finish(remaining, terminal.isEmpty())
                     } else {
                         queue.update { list -> list.map {
-                            if (it.id == entry.id) it.copy(urls = it.urls - url) else it
+                            if (it.id == entry.id) it.copy(urls = it.urls - url, terminalUrls = terminal) else it
                         } }
                     }
                 }
