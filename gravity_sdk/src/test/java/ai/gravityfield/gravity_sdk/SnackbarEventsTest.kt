@@ -35,6 +35,126 @@ import java.util.concurrent.TimeUnit
 class SnackbarEventsTest {
     @get:Rule val sdkConfiguration = SdkConfigurationRule()
 
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun modalEmptyPictureStepWithoutPadding() = pictureStep(DeliveryMethod.MODAL, false, false)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun modalEmptyPictureStepWithPadding() = pictureStep(DeliveryMethod.MODAL, true, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun modalUnknownPictureStepStillOpens() = pictureStep(DeliveryMethod.MODAL, false, true, unknown = true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sheetEmptyPictureStepWithoutPadding() = pictureStep(DeliveryMethod.BOTTOM_SHEET, false, false)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sheetEmptyPictureStepWithPadding() = pictureStep(DeliveryMethod.BOTTOM_SHEET, true, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun sheetUnknownPictureStepStillOpens() = pictureStep(DeliveryMethod.BOTTOM_SHEET, false, true, unknown = true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun fullscreenEmptyPictureStepWithoutPadding() = pictureStep(DeliveryMethod.FULL_SCREEN, false, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun fullscreenEmptyPictureStepWithPadding() = pictureStep(DeliveryMethod.FULL_SCREEN, true, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun fullscreenUnknownPictureStepStillOpens() = pictureStep(DeliveryMethod.FULL_SCREEN, false, true, unknown = true)
+    private fun pictureStep(delivery: DeliveryMethod, padded: Boolean, accepted: Boolean, unknown: Boolean = false) = runBlocking {
+        for (close in listOf(false, true)) {
+            val h = Harness(delivery = DeliveryMethod.MODAL, openStep = true, closeOnClick = close, targetTransform = { target ->
+                target.copy(deliveryMethod = delivery, variables = Variables.fromJson(mapOf(
+                    "elements" to if (unknown) listOf(mapOf("type" to "future")) else emptyList<Any>(),
+                    "frameUI" to mapOf("container" to mapOf("style" to mapOf(
+                        "backgroundImage" to "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+                        "padding" to mapOf("top" to if (padded) 8 else 0, "bottom" to if (padded) 4 else 0))))))) })
+            try {
+                h.show(); h.drawModalStep(); h.clickAction(inDialog = true, finishClosing = false)
+                h.awaitTrackingJobs(); h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+                val registry = GravitySDK::class.java.getDeclaredField("inAppPresentations").apply { isAccessible = true }.get(h.sdk) as InAppPresentationRegistry
+                assertEquals("Picture target acceptance", accepted, registry.contains("step-two"))
+                assertEquals("A skipped target honors closeOnClick", !accepted && !close, registry.contains(h.content.contentId))
+                if (!accepted) assertEquals(if (close) 1 else 0, h.callbacks.filterIsInstance<ContentCloseEvent>().size)
+                assertFalse(h.context.isFinishing)
+            } finally { h.close() }
+        }
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun modalEmptyStepCloseIconClosesOnce() = rejectedStep(DeliveryMethod.MODAL, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun sheetEmptyStepCloseIconClosesOnce() = rejectedStep(DeliveryMethod.BOTTOM_SHEET, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun fullscreenEmptyStepCloseIconClosesOnce() = rejectedStep(DeliveryMethod.FULL_SCREEN, true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun modalEmptyStepWithoutCloseKeepsWindow() = rejectedStep(DeliveryMethod.MODAL, false)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun sheetEmptyStepWithoutCloseKeepsWindow() = rejectedStep(DeliveryMethod.BOTTOM_SHEET, false)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun fullscreenEmptyStepWithoutCloseKeepsWindow() = rejectedStep(DeliveryMethod.FULL_SCREEN, false)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun modalEmptySubmitStepKeepsAnswers() = rejectedStep(DeliveryMethod.MODAL, true, submit = true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun sheetEmptySubmitStepKeepsAnswers() = rejectedStep(DeliveryMethod.BOTTOM_SHEET, true, submit = true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun fullscreenEmptySubmitStepKeepsAnswers() = rejectedStep(DeliveryMethod.FULL_SCREEN, true, submit = true)
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun modalEmptySubmitWithoutCloseKeepsAnswers() = rejectedStep(DeliveryMethod.MODAL, false, submit = true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun sheetEmptySubmitWithoutCloseKeepsAnswers() = rejectedStep(DeliveryMethod.BOTTOM_SHEET, false, submit = true)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE) fun fullscreenEmptySubmitWithoutCloseKeepsAnswers() = rejectedStep(DeliveryMethod.FULL_SCREEN, false, submit = true)
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun pictureOnlyStepOpens() = acceptedPreparedStep(false)
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun preparationFillsEmptyStep() = acceptedPreparedStep(true)
+    private fun acceptedPreparedStep(fill: Boolean) = runBlocking {
+        for (delivery in listOf(DeliveryMethod.MODAL, DeliveryMethod.BOTTOM_SHEET, DeliveryMethod.FULL_SCREEN)) {
+            val h = Harness(delivery = DeliveryMethod.MODAL, openStep = true, closeOnClick = true, targetTransform = { target ->
+                target.copy(deliveryMethod = delivery, variables = Variables.fromJson(mapOf("elements" to emptyList<Any>(),
+                    "frameUI" to mapOf("container" to mapOf("style" to if (fill) emptyMap<String, Any>() else mapOf("padding" to mapOf("top" to 8, "bottom" to 4), "backgroundImage" to "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=")))))) })
+            try {
+                if (fill) GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk,
+                    InAppPreparation { content, _ -> content.copy(variables = Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "text", "text" to "Filled"))))) })
+                h.show(); h.drawModalStep(); h.clickAction(inDialog = true, finishClosing = false)
+                h.awaitTrackingJobs(); h.flush()
+                val registry = GravitySDK::class.java.getDeclaredField("inAppPresentations").apply { isAccessible = true }.get(h.sdk) as InAppPresentationRegistry
+                assertTrue("The prepared destination must be shown", registry.contains("step-two"))
+                assertFalse("The source must be replaced", registry.contains(h.content.contentId))
+                assertFalse(h.context.isFinishing)
+            } finally { h.close() }
+        }
+    }
+
+    private fun rejectedStep(delivery: DeliveryMethod, close: Boolean, submit: Boolean = false) = runBlocking {
+        for (target in listOf("unknown", "empty", "products", "inline", "method", "missing")) {
+            // Ordinary close icons in a form must remain ordinary clicks.
+            val h = Harness(delivery = delivery, closeOnClick = close, closeIcon = true, formWindow = true)
+            try {
+                h.show()
+                h.drawModalStep()
+                h.awaitPath("/impression")
+                @Suppress("UNCHECKED_CAST")
+                val form = (GravitySDK::class.java.getDeclaredField("formBindings").apply { isAccessible = true }
+                    .get(h.sdk) as List<ai.gravityfield.gravity_sdk.forms.FormBinding>).last()
+                form.session.edit("answer", "Saved answer")
+                GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk,
+                    InAppPreparation { content, _ -> when (target) {
+                        "unknown" -> content.copy(variables = Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "future")))))
+                        "empty" -> content.copy(variables = Variables.fromJson(mapOf("elements" to emptyList<Any>())))
+                        "products" -> content.copy(products = null, variables = Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "productsContainer")))))
+                        "inline" -> content.copy(deliveryMethod = DeliveryMethod.INLINE)
+                        "method" -> content.copy(deliveryMethod = DeliveryMethod.UNKNOWN)
+                        else -> null
+                    } })
+                if (submit) {
+                    val model = OnClickModel.fromJson(mapOf("action" to "submit_form", "closeOnClick" to close,
+                        "event" to mapOf("type" to "survey", "name" to "Survey"),
+                        "default" to mapOf("do" to listOf(mapOf("effect" to "open_step", "step" to if (target == "missing") 999 else 2)))))
+                    h.sdk.onClickHandler(model, h.content, h.campaign, h.context, opening = form.opening)
+                } else {
+                    h.clickAction(inDialog = true, finishClosing = false, closeIcon = true)
+                }
+                h.awaitTrackingJobs(); h.finishAnimations(); h.awaitTrackingJobs(); h.flush()
+                assertFalse("The host screen must stay in place", h.context.isFinishing || h.context.isDestroyed)
+                assertEquals("Answers survive a refused target", "Saved answer", form.session.state["answer"])
+                if (close && !submit) {
+                    assertFalse("Empty target must close the SDK window", h.isRegistered())
+                    assertEquals(1, h.callbacks.filterIsInstance<ContentCloseEvent>().size)
+                    assertEquals(1, h.paths.count { it == "/close" })
+                } else {
+                    assertTrue("Rejected target keeps the source", h.isRegistered())
+                    assertFalse(form.session.finished)
+                    assertEquals(0, h.callbacks.filterIsInstance<ContentCloseEvent>().size)
+                    assertEquals(0, h.paths.count { it == "/close" })
+                }
+            } finally { h.close() }
+        }
+    }
+
     @Test fun unknownSnackbarCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.SNACK_BAR)
     @Test fun unknownModalCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.MODAL)
     @Test fun unknownSheetCloseOnClickClosesOnce() = unknownCloseOnClick(DeliveryMethod.BOTTOM_SHEET)
@@ -929,6 +1049,23 @@ class SnackbarEventsTest {
         } finally { release.complete(Unit); h.close() }
     }
 
+    @Test fun unknownOnlyPreparedStepWithoutCloseOnClickKeepsCurrentWindow() = runBlocking {
+        val h = Harness(delivery = DeliveryMethod.MODAL, openStep = true, closeOnClick = false)
+        try {
+            GravitySDK::class.java.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk,
+                InAppPreparation { content, _ -> content.copy(variables = Variables.fromJson(mapOf(
+                    "elements" to listOf(mapOf("type" to "future"))))) })
+            h.show(); h.drawModalStep(); h.awaitPath("/impression")
+            h.clickAction(inDialog = true, finishClosing = false)
+            h.awaitTrackingJobs(); h.flush()
+            val registry = GravitySDK::class.java.getDeclaredField("inAppPresentations").apply { isAccessible = true }
+                .get(h.sdk) as InAppPresentationRegistry
+            assertTrue("Keep working source step", registry.contains(h.content.contentId))
+            assertFalse("Do not mount unrenderable step", registry.contains("step-two"))
+            assertTrue(h.callbacks.filterIsInstance<ContentImpressionEvent>().none { it.content.contentId == "step-two" })
+        } finally { h.close() }
+    }
+
     @Test fun modalStepPreparationCanChangeDeliveryMethod() = preparedStep(DeliveryMethod.MODAL, changeDelivery = true)
     @Test fun snackbarStepPreparationCanChangeDeliveryMethod() = preparedStep(DeliveryMethod.SNACK_BAR, changeDelivery = true)
     @Test fun modalStepPreparationSurvivesSourceDismissal() = preparedStep(DeliveryMethod.MODAL, changeDelivery = false)
@@ -1158,7 +1295,7 @@ class SnackbarEventsTest {
         } finally { h.close() }
     }
 
-    private class Harness(template: TemplateSystemName = TemplateSystemName.SNACKBAR_1, hasOnClose: Boolean = true, unknownActions: Boolean = false, frameUi: Boolean = true, openStep: Boolean = false, delivery: DeliveryMethod = DeliveryMethod.SNACK_BAR, hasVisibleUrl: Boolean = true, closeOnClick: Boolean? = null, buttonAction: String? = null) {
+    private class Harness(template: TemplateSystemName = TemplateSystemName.SNACKBAR_1, hasOnClose: Boolean = true, unknownActions: Boolean = false, frameUi: Boolean = true, openStep: Boolean = false, delivery: DeliveryMethod = DeliveryMethod.SNACK_BAR, hasVisibleUrl: Boolean = true, closeOnClick: Boolean? = null, buttonAction: String? = null, closeIcon: Boolean = false, formWindow: Boolean = false, targetTransform: (CampaignContent) -> CampaignContent = { it }) {
         private val reporting = GravitySDK.instance.errorReportingEnabled
         private val freshProcess = UserIdTestProcess.start()
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).apply {
@@ -1222,9 +1359,9 @@ class SnackbarEventsTest {
             activity.get().application.registerActivityLifecycleCallbacks(compositionHook)
             content = CampaignContent("snackbar", template, delivery, "native", 1,
                 Variables.fromJson(mapOf(
-                    "frameUI" to (if (frameUi) mapOf("container" to mapOf("style" to emptyMap<String, Any>())) else null),
+                    "frameUI" to (if (frameUi) mapOf("container" to mapOf("style" to emptyMap<String, Any>()), "close" to if (closeIcon) mapOf("onClick" to mapOf("action" to "open_step", "step" to 2, "closeOnClick" to closeOnClick)) else null) else null),
                     "elements" to listOf(mapOf("type" to "text", "text" to "Hello"),
-                        mapOf("type" to "button", "text" to "Action", "onClick" to mapOf("action" to (buttonAction ?: if (openStep) "open_step" else "close"), "step" to 2, "copyData" to "copied", "event" to mapOf("type" to "test", "name" to "Submit"), "default" to mapOf("do" to listOf(mapOf("effect" to "none"))), "closeOnClick" to closeOnClick).filterValues { it != null })),
+                        mapOf("type" to "button", "text" to "Action", "onClick" to mapOf("action" to (buttonAction ?: if (openStep) "open_step" else "close"), "step" to 2, "copyData" to "copied", "event" to mapOf("type" to "test", "name" to "Submit"), "default" to mapOf("do" to listOf(mapOf("effect" to "none"))), "closeOnClick" to closeOnClick).filterValues { it != null })) + (if (formWindow) listOf(mapOf("type" to "text-input", "attributeName" to "answer")) else emptyList()),
                     "onImpression" to mapOf("action" to if (unknownActions) "future" else "impression"),
                     "onClose" to (if (hasOnClose) mapOf("action" to if (unknownActions) "future" else "close") else null)).filterValues { it != null }),
                 null, null, null, listOf(
@@ -1235,7 +1372,7 @@ class SnackbarEventsTest {
                     Event(Action.COPY, listOf("${server.url}/copy")),
                     Event(Action.UNKNOWN, listOf("${server.url}/foreign"))))
             campaign = Campaign(null, listOf(CampaignVariation(campaignId, "e", "v", "d", listOf(content,
-                content.copy(contentId = "step-two", step = 2, templateSystemName = null, deliveryMethod = DeliveryMethod.MODAL)))))
+                targetTransform(content.copy(contentId = "step-two", step = 2, templateSystemName = null, deliveryMethod = DeliveryMethod.MODAL))))))
         }
         private var overlay: View? = null
         val store: VisibleImpressionStore get() {
@@ -1319,7 +1456,7 @@ class SnackbarEventsTest {
                 listener.javaClass.declaredFields.map { it.isAccessible = true; it.get(listener) }
             }.filterIsInstance<ModalImpressionSession>().firstOrNull()
         }
-        suspend fun clickAction(inDialog: Boolean = false, finishClosing: Boolean = true): () -> Boolean {
+        suspend fun clickAction(inDialog: Boolean = false, finishClosing: Boolean = true, closeIcon: Boolean = false): () -> Boolean {
             fun roots(view: View): Sequence<androidx.compose.ui.platform.ViewRootForTest> = sequence {
                 if (view is androidx.compose.ui.platform.ViewRootForTest) yield(view)
                 if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(roots(view.getChildAt(index)))
@@ -1330,7 +1467,11 @@ class SnackbarEventsTest {
             val rootView = if (inDialog) org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView else requireNotNull(overlay)
             val node = roots(rootView).flatMap { nodes(it.semanticsOwner.unmergedRootSemanticsNode) }
                 .single { candidate ->
-                    candidate.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button &&
+                    if (closeIcon) candidate.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick) &&
+                        !candidate.config.contains(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) &&
+                        candidate.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role) == null &&
+                        nodes(candidate).none { it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Text) || it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.EditableText) }
+                    else candidate.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button &&
                         nodes(candidate).any { child -> child.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.any { it.text == "Action" } == true }
                 }
             val click = requireNotNull(node.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action)

@@ -62,6 +62,8 @@ import ai.gravityfield.gravity_sdk.ui.GravityBottomSheetContent
 import ai.gravityfield.gravity_sdk.ui.GravityFullScreenContent
 import ai.gravityfield.gravity_sdk.ui.GravityModalContent
 import ai.gravityfield.gravity_sdk.utils.hasRenderableTooltipElements
+import ai.gravityfield.gravity_sdk.utils.hasRenderableInAppElements
+import ai.gravityfield.gravity_sdk.utils.hasInAppElementsBeforePreparation
 import ai.gravityfield.gravity_sdk.ui.AnchorRegistration
 import ai.gravityfield.gravity_sdk.ui.AnchorRegistry
 import ai.gravityfield.gravity_sdk.ui.TooltipOverlay
@@ -1022,14 +1024,14 @@ class GravitySDK private constructor(
                     candidate.payload.asSequence().map { candidate to it }
                 }?.firstOrNull { (_, variation) ->
                     variation.contents.firstOrNull { it.step == null }?.let {
-                        !it.variables?.elements.isNullOrEmpty() && it.deliveryMethod !in listOf(DeliveryMethod.INLINE, DeliveryMethod.UNKNOWN)
+                        it.hasInAppElementsBeforePreparation(inAppPreparation != null) && it.deliveryMethod !in listOf(DeliveryMethod.INLINE, DeliveryMethod.UNKNOWN)
                     } == true
                 } ?: return
                 val payload = selection.second
                 val campaign = selection.first.copy(payload = listOf(payload) + selection.first.payload.filter { it !== payload })
                 val root = payload.contents.firstOrNull { it.step == null } ?: return
                 if(root.deliveryMethod!=DeliveryMethod.TOOLTIP && token!=null && !token.current()) return
-                if (root.variables?.elements.isNullOrEmpty() || root.deliveryMethod in listOf(DeliveryMethod.INLINE,DeliveryMethod.UNKNOWN)) return
+                if (!root.hasInAppElementsBeforePreparation(inAppPreparation != null) || root.deliveryMethod in listOf(DeliveryMethod.INLINE,DeliveryMethod.UNKNOWN)) return
                 if (!withContext(Dispatchers.Main) { relevant() }) return
                 if (!sessions.isCurrent(identity)) {
                     if(token!=null && !token.current()) return
@@ -1070,7 +1072,7 @@ class GravitySDK private constructor(
                         if(token!=null && !token.current()) return
                         continue
                     }
-                    if (prepared == null || prepared.deliveryMethod != root.deliveryMethod) return
+                    if (prepared == null || !prepared.hasRenderableInAppElements() || prepared.deliveryMethod != root.deliveryMethod) return
                     scheduled = withContext(Dispatchers.Main) {
                         if (isPresentationLocked || !relevant() || !sessions.isCurrent(identity)) false
                         else presentationGate.present(reservation,payload.contents.map { it.contentId } + prepared.contentId) {
@@ -1499,7 +1501,7 @@ class GravitySDK private constructor(
                 val campaign = result.data.firstOrNull() ?: continue
                 val payload = campaign.payload.firstOrNull() ?: continue
                 val content = payload.contents.firstOrNull { it.step == null } ?: continue
-                if (content.variables?.elements.isNullOrEmpty()) continue
+                if (!content.hasInAppElementsBeforePreparation(inAppPreparation != null)) continue
                 val budgetPausedAt = automaticPresentationClockMillis()
                 if (!awaitAutomaticPresentationDelay(delayMillis) { isEligible() }) return
                 // PREPARATION-014 checks age before preparation; ownership remains live afterwards.
@@ -1548,6 +1550,7 @@ class GravitySDK private constructor(
             return false
         }
 
+        if (!prepared.hasRenderableInAppElements()) return false
         if (sourceIsCurrent != null && prepared.deliveryMethod != content.deliveryMethod) return false
         return withContext(Dispatchers.Main.immediate) {
             if (!canPresent()) return@withContext false
@@ -1966,7 +1969,7 @@ class GravitySDK private constructor(
         pageContext: PageContext? = null,
         originalContentId: String = content.contentId,
     ): Boolean {
-        if (activity.isFinishing || activity.isDestroyed || activity.window?.decorView !is ViewGroup) return false
+        if (activity.isFinishing || activity.isDestroyed || activity.window?.decorView !is ViewGroup || !content.hasRenderableInAppElements()) return false
         // A live window outlasts the gate timeout or WRIMP acknowledgement. Shared
         // openings may advance to another step, but never mount the same content twice.
         if (inAppPresentations.contains(content.contentId) ||

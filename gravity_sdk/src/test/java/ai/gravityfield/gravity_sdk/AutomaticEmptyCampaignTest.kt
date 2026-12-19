@@ -1,6 +1,8 @@
 package ai.gravityfield.gravity_sdk
 
 import ai.gravityfield.gravity_sdk.models.*
+import ai.gravityfield.gravity_sdk.utils.hasInAppElementsBeforePreparation
+import ai.gravityfield.gravity_sdk.utils.hasRenderableInAppElements
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
@@ -24,6 +26,37 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class AutomaticEmptyCampaignTest {
+    @Test fun modalEmptyPictureWithoutPadding() {
+        for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "modal",
+            picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+            prepareConfigured = false, verticalPadding = false, expectedShow = false)
+    }
+    @Test fun modalEmptyPictureWithPadding() {
+        for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "modal",
+            picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+            prepareConfigured = false, verticalPadding = true, expectedShow = true)
+    }
+    @Test fun sheetEmptyPictureWithoutPadding() {
+        for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "bottomSheet",
+            picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+            prepareConfigured = false, verticalPadding = false, expectedShow = false)
+    }
+    @Test fun sheetEmptyPictureWithPadding() {
+        for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "bottomSheet",
+            picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+            prepareConfigured = false, verticalPadding = true, expectedShow = true)
+    }
+    @Test fun fullscreenEmptyPictureWithoutPadding() {
+        for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "full_screen",
+            picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+            prepareConfigured = false, verticalPadding = false, expectedShow = true)
+    }
+    @Test fun fullscreenEmptyPictureWithPadding() {
+        for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "full_screen",
+            picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+            prepareConfigured = false, verticalPadding = true, expectedShow = true)
+    }
+
     @Test fun trackViewSkipsMissingVariables() = exercise(false, null)
     @Test fun triggerEventSkipsMissingVariables() = exercise(true, null)
     @Test fun trackViewSkipsMissingElements() = exercise(false, "{}")
@@ -43,7 +76,46 @@ class AutomaticEmptyCampaignTest {
     @Test fun trackViewStopsAfterCancellation() = exercise(false, null, invalidation = "cancel")
     @Test fun triggerEventStopsAfterCancellation() = exercise(true, null, invalidation = "cancel")
 
-    private fun exercise(event: Boolean, variables: String?, extraStep: Boolean = false, invalidation: String? = null) = runBlocking {
+    @Test fun trackViewSkipsUnknownOnlyRoot() = exercise(false, "{\"elements\":[{\"type\":\"future\"}]}")
+    @Test fun triggerEventSkipsMalformedFormRoot() = exercise(true, "{\"elements\":[{\"type\":\"text_input\"}]}")
+    @Test fun preparationCannotTurnRootIntoUnknownOnlyWindow() = exercise(false,
+        "{\"elements\":[{\"type\":\"text\",\"text\":\"Ready\"}]}", unknownAfterPreparation = true)
+    @Test fun automaticSkipsAbsentProducts() = products("absent")
+    @Test fun automaticSkipsAbsentProductSlots() = products("no-slots")
+    @Test fun automaticSkipsEmptyProductSlots() = products("empty")
+    @Test fun automaticSkipsFilteredProducts() = products("filter")
+    @Test fun automaticSkipsProductsRemovedByPreparation() = products("preparation")
+
+    @Test fun productContainersCanBeFilledAndDoNotHideOtherKnownElements() {
+        val content = CampaignContent.fromJson(mapOf("contentId" to "products", "contentType" to "native", "deliveryMethod" to "modal",
+            "variables" to mapOf("elements" to listOf(mapOf("type" to "future"), mapOf("type" to "productsContainer")))))
+        assertFalse(content.hasRenderableInAppElements())
+        assertFalse(content.hasInAppElementsBeforePreparation(false))
+        assertTrue("Preparation can still fill products", content.hasInAppElementsBeforePreparation(true))
+        val filled = content.copy(products = Products("s", false, null,
+            listOf(Slot(emptyMap(), false, 1, null, null)), null, null))
+        assertTrue(filled.hasRenderableInAppElements())
+        assertTrue(content.copy(variables = Variables.fromJson(mapOf("elements" to listOf(
+            mapOf("type" to "productsContainer"), mapOf("type" to "text", "text" to "Ready"))))).hasRenderableInAppElements())
+    }
+
+    @Test fun modalBackgroundPreservesCampaign() = backgrounds("modal")
+    @Test fun sheetBackgroundPreservesCampaign() = backgrounds("bottomSheet")
+    @Test fun fullscreenBackgroundPreservesCampaign() = backgrounds("full_screen")
+    @Test fun preparationFillsUnknownRoot() = exercise(false, "{\"elements\":[{\"type\":\"future\"}]}", fillRoot = true)
+    private fun backgrounds(method: String) {
+        for (mode in listOf("unknown", "no-slots", "filter")) for (picture in listOf("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=", null, "   ")) {
+            exercise(false, if (mode == "unknown") "{\"elements\":[{\"type\":\"future\"}]}" else "{\"elements\":[{\"type\":\"productsContainer\"}]}",
+                productsMode = mode.takeUnless { it == "unknown" }, method = method, picture = picture, prepareConfigured = false)
+        }
+    }
+
+    private fun products(mode: String) = exercise(false,
+        "{\"elements\":[{\"type\":\"productsContainer\"}]}", productsMode = mode)
+
+    private fun exercise(event: Boolean, variables: String?, extraStep: Boolean = false, invalidation: String? = null, unknownAfterPreparation: Boolean = false, productsMode: String? = null, method: String = "modal", picture: String? = null, fillRoot: Boolean = false, prepareConfigured: Boolean = true, verticalPadding: Boolean = false, expectedShow: Boolean? = null) = runBlocking {
+        val showA = expectedShow ?: (!picture.isNullOrBlank() || fillRoot)
+        val unknownInput = variables?.contains("future") == true || variables?.contains("text_input") == true
         val reporting = GravitySDK.instance.errorReportingEnabled
         GravitySDK.instance.errorReportingEnabled = false
         UserIdTestProcess.start()
@@ -60,13 +132,21 @@ class AutomaticEmptyCampaignTest {
         val releaseResponse = java.util.concurrent.CountDownLatch(1)
         val renderable = "{\"elements\":[{\"type\":\"text\",\"text\":\"Ready\"}]}"
         fun content(id: String, vars: String?) = JSONObject().put("contentId", id)
-            .put("contentType", "native").put("deliveryMethod", "modal")
-            .apply { if (vars != null) put("variables", JSONObject(vars)) }
+            .put("contentType", "native").put("deliveryMethod", if (id == "A") method else "modal")
+            .apply { if (vars != null) put("variables", JSONObject(vars).apply { if (id == "A" && picture != null) put("frameUI", JSONObject().put("container", JSONObject().put("style", JSONObject().put("backgroundImage", picture).apply { if (verticalPadding) put("padding", JSONObject().put("top", 8).put("bottom", 4)) }))) }) }
+            .apply {
+                if (id == "A" && productsMode != null && productsMode != "absent") {
+                    val products = JSONObject().put("strategyId", "s").put("fallback", false)
+                    if (productsMode != "no-slots") products.put("slots", if (productsMode == "empty") JSONArray() else
+                        JSONArray().put(JSONObject().put("item", JSONObject()).put("fallback", false).put("strId", 1)))
+                    put("products", products)
+                }
+            }
         val server = HeadlessRecordingServer { path, body ->
             if (path == "/visit" || path == "/event") {
                 // A later request used for invalidation has no candidates of its own.
                 if (body.toString().contains("newer")) 200 to "{\"campaigns\":[]}"
-                else 200 to """{"campaigns":[{"campaignId":"B","priority":1},{"campaignId":"A","priority":9,"delayTime":2147483647}]}"""
+                else 200 to """{"campaigns":[{"campaignId":"B","priority":1},{"campaignId":"A","priority":9,"delayTime":${if (unknownAfterPreparation || productsMode != null || unknownInput || showA) 0 else Int.MAX_VALUE}}]}"""
             } else if (path == "/choose") {
                 val id = body.getJSONArray("data").getJSONObject(0).getString("campaignId")
                 chosen += id
@@ -81,7 +161,12 @@ class AutomaticEmptyCampaignTest {
         val page = PageContext(ContextType.OTHER, emptyList(), "/empty")
         GravitySDK.initialize(host.get(), "empty-key", "local", { callback ->
             callbacks += callback
-        }, inAppPreparation = InAppPreparation { content, _ -> prepared += content.contentId; content })
+        }, productFilter = if (productsMode == "filter") { _ -> false } else null,
+            inAppPreparation = if (!prepareConfigured) null else InAppPreparation { content, _ -> prepared += content.contentId
+            if (content.contentId != "A") content
+            else if (fillRoot) content.copy(variables = Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "text", "text" to "Filled")))))
+            else if (productsMode == "preparation") content.copy(products = content.products?.copy(slots = emptyList()))
+            else if (unknownAfterPreparation) content.copy(variables = Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "future"))))) else content })
         val sdk = GravitySDK.instance
         try {
             sdk.setOptions(null, null, server.url)
@@ -108,9 +193,9 @@ class AutomaticEmptyCampaignTest {
                 }
             }
             if (invalidation == null || invalidation == "newer") {
-                assertEquals("Empty A must fall through immediately to lower-priority B", listOf("A", "B"), chosen.toList())
-                assertEquals(listOf("B"), prepared.toList())
-                assertNotNull(sdk.presentationGate.campaignId("B"))
+                assertEquals("Empty A must fall through immediately to lower-priority B", if (showA) listOf("A") else listOf("A", "B"), chosen.toList())
+                assertEquals(if (!prepareConfigured) emptyList<String>() else if (showA) listOf("A") else if (unknownAfterPreparation || productsMode != null || unknownInput) listOf("A", "B") else listOf("B"), prepared.toList())
+                assertNotNull(sdk.presentationGate.campaignId(if (showA) "A" else "B"))
                 withTimeout(5_000) {
                     while (callbacks.none { it is ContentImpressionEvent }) {
                         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -119,16 +204,18 @@ class AutomaticEmptyCampaignTest {
                         shadowOf(Looper.getMainLooper()).idle(); delay(5)
                     }
                 }
-                assertEquals(listOf("B"), callbacks.filterIsInstance<ContentImpressionEvent>().map { it.content.contentId })
+                assertEquals(listOf(if (showA) "A" else "B"), callbacks.filterIsInstance<ContentImpressionEvent>().map { it.content.contentId })
             } else {
                 assertEquals(listOf("A"), chosen.toList())
                 assertTrue(prepared.isEmpty())
                 assertTrue(callbacks.filterIsInstance<ContentImpressionEvent>().isEmpty())
             }
+            if (!showA) {
             val freshRequest = sdk.presentationGate.beginRequest(page.location, false)
             val released = sdk.presentationGate.reserve("A", freshRequest)
             assertNotNull("An empty candidate must release its reservation", released)
             sdk.presentationGate.cancel(released!!)
+            }
         } finally {
             releaseResponse.countDown()
             sdk.dispose(); UserIdTestProcess.stop(sdk); server.stop()

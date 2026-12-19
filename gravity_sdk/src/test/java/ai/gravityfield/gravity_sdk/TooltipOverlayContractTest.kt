@@ -1198,6 +1198,20 @@ class TooltipOverlayContractTest {
         }
     }
 
+    @Test fun preparationCanFillEmptyTooltipContainers() = runBlocking {
+        for(type in listOf("productsContainer", "itemsContainer")) OverlayHarness(type).use { h ->
+            h.bounds = TooltipRect(80.0,100.0,40.0,40.0)
+            h.sdk.sdk.javaClass.getDeclaredField("inAppPreparation").apply { isAccessible = true }.set(h.sdk.sdk,
+                InAppPreparation { content, _ ->
+                    h.sdk.prepared += content.contentId
+                    content.copy(variables = Variables.fromJson(content.rawVariables + ("elements" to listOf(mapOf("type" to "text", "text" to "Filled")))))
+                })
+            h.load()
+            assertEquals("Known containers must reach the preparation handler", 1, h.sdk.prepared.size)
+            assertFalse("The host-filled root must be shown", h.overlays().isEmpty())
+        }
+    }
+
     @Test fun rootsWithoutRenderableProductsOrItemsNeverMountTooltip() = runBlocking {
         for(type in listOf("productsContainer","itemsContainer")) OverlayHarness(type).use { h ->
             h.bounds=TooltipRect(80.0,100.0,40.0,40.0)

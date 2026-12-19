@@ -212,8 +212,9 @@ class FormUnknownActionTest(private val delivery: String) {
             sdk.setUser("form-user", "form-session")
             val snackbar = CampaignContent.fromJson(mapOf("contentId" to "snackbar", "contentType" to "native",
                 "deliveryMethod" to "snackbar", "templateSystemName" to "snackbar-1", "step" to 2,
-                "variables" to mapOf("frameUI" to mapOf("container" to emptyMap<String, Any>()))))
-            val thanks = empty.copy(step = 3)
+                "variables" to mapOf("frameUI" to mapOf("container" to emptyMap<String, Any>()),
+                    "elements" to listOf(mapOf("type" to "text", "text" to "Continue")))))
+            val thanks = empty.copy(step = 3, variables = Variables.fromJson(mapOf("elements" to listOf(mapOf("type" to "text", "text" to "Thanks")))))
             campaign = Campaign(null, listOf(CampaignVariation("campaign", "experience", "variation", "decision", listOf(input, snackbar, thanks))))
             host.get().setContentView(android.widget.FrameLayout(host.get()))
             host.get().window.decorView.compositionContext = androidx.compose.runtime.Recomposer(Dispatchers.Main + SupervisorJob())
@@ -277,7 +278,7 @@ class FormUnknownActionTest(private val delivery: String) {
             GravitySDK.instance.setOptions(null, null, server.url)
             GravitySDK.instance.setUser("form-user", "form-session")
             val thanks = empty.copy(step = 2, variables = Variables.fromJson(mapOf(
-                "elements" to emptyList<Any>(), "onClose" to mapOf("action" to "close"))), events = listOf(
+                "elements" to listOf(mapOf("type" to "text", "text" to "Thanks")), "onClose" to mapOf("action" to "close"))), events = listOf(
                 Event(Action.CLOSE, listOf("${server.url}/close")),
                 Event(Action.UNKNOWN, listOf("${server.url}/unknown"))))
             campaign = Campaign(null, listOf(CampaignVariation("campaign", "experience", "variation", "decision", listOf(input, thanks))))
