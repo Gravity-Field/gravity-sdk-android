@@ -58,6 +58,7 @@ import ai.gravityfield.gravity_sdk.network.CampaignIdsResponse
 import ai.gravityfield.gravity_sdk.network.ContentResponse
 import ai.gravityfield.gravity_sdk.network.EngagementTransport
 import ai.gravityfield.gravity_sdk.network.GravityRepository
+import ai.gravityfield.gravity_sdk.ui.gravityDragHandleSlot
 import ai.gravityfield.gravity_sdk.ui.GravityBottomSheetContent
 import ai.gravityfield.gravity_sdk.ui.GravityFullScreenContent
 import ai.gravityfield.gravity_sdk.ui.GravityModalContent
@@ -2139,7 +2140,7 @@ class GravitySDK private constructor(
                 ),
                 containerColor = container?.style?.backgroundColor
                     ?: BottomSheetDefaults.ContainerColor,
-                dragHandle = null,
+                dragHandle = gravityDragHandleSlot(frameUI?.dragHandle),
                 sheetState = state,
             ) {
                 HostRemovalObserver(::dismiss)

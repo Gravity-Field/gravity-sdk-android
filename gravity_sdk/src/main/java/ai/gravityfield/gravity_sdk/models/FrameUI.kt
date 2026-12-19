@@ -12,6 +12,15 @@ data class FrameUI(
     val container: Container,
     val close: Close?
 ) {
+    /**
+     * Parsed wire handle, outside the primary constructor to retain constructor/copy signatures.
+     * Generated copy() and direct construction do not carry the handle. Retain this FrameUI in
+     * preparation handlers, or reparse the full frame JSON when rebuilding it.
+     * filteringProducts retains the existing Variables/FrameUI objects and preserves this value.
+     */
+    var dragHandle: DragHandle? = null
+        private set
+
     companion object {
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): FrameUI {
@@ -21,7 +30,7 @@ data class FrameUI(
                 container = Container.fromJson(json["container"] as Map<String, Any?>),
                 close = json["close"]?.let { Close.fromJson(it as Map<String, Any?>) },
                 invalidSnackbarDurationType = duration.invalidType,
-            )
+            ).also { it.dragHandle = DragHandle.fromJson(json["dragHandle"]) }
         }
     }
 

@@ -26,6 +26,11 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class AutomaticEmptyCampaignTest {
+    @Test fun trackViewSkipsHandleOnlySheet() = exercise(false,
+        """{"frameUI":{"container":{},"dragHandle":{"style":{"visible":true}}},"elements":[]}""", method = "bottomSheet")
+    @Test fun triggerEventSkipsHandleOnlySheet() = exercise(true,
+        """{"frameUI":{"container":{},"dragHandle":{"style":{"visible":true}}},"elements":[]}""", method = "bottomSheet")
+
     @Test fun modalEmptyPictureWithoutPadding() {
         for (event in listOf(false, true)) exercise(event, "{\"elements\":[]}", method = "modal",
             picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",

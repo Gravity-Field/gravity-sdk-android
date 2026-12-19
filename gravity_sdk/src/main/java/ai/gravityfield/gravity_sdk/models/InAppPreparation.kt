@@ -11,7 +11,7 @@ typealias InAppPreparationHandler = suspend (CampaignContent, Campaign) -> Campa
 
 /**
  * Runs after productFilter and content-loaded tracking, before any impression events.
- * The returned content must keep `variables.frameUI` by reference to preserve the backend snackbar duration.
+ * The returned content must keep `variables.frameUI` by reference to preserve the backend snackbar duration and drag handle.
  */
 class InAppPreparation(
     val timeoutMillis: Long = 5_000,
