@@ -65,7 +65,7 @@ internal fun GravitySnackbarContent1(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             images?.getOrNull(0)?.let {
-                GravityImage(it, onClickCallback)
+                GravityImage(it, onClickCallback, inRow = true)
                 Spacer(modifier = Modifier.width(12.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -79,7 +79,7 @@ internal fun GravitySnackbarContent1(
             }
             images?.getOrNull(1)?.let {
                 Spacer(modifier = Modifier.width(8.dp))
-                GravityImage(it, onClickCallback)
+                GravityImage(it, onClickCallback, inRow = true)
             }
         }
     }

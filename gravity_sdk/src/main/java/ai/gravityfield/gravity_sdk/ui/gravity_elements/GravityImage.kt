@@ -6,6 +6,15 @@ import ai.gravityfield.gravity_sdk.models.GravityLayoutWidth
 import ai.gravityfield.gravity_sdk.models.Item
 import ai.gravityfield.gravity_sdk.models.OnClickModel
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +39,7 @@ internal fun GravityImage(
     element: Element,
     onClickCallback: (model: OnClickModel) -> Unit,
     item: Item? = null,
+    inRow: Boolean = false,
 ) {
     val url = if (item != null) item.values[element.src] else element.src
 
@@ -49,10 +59,14 @@ internal fun GravityImage(
     val painter = rememberAsyncImagePainter(model = url)
     val painterState by painter.state.collectAsState()
     val isImageReady = painterState is AsyncImagePainter.State.Success
+    // Empty is also emitted on a memory-cache hit before the first draw.
+    val isImageLoading = painterState is AsyncImagePainter.State.Loading
+
+    val loadingInRow = inRow && isImageLoading && width == null
 
     val interactionSource = remember { MutableInteractionSource() }
 
-    Image(
+    Box(
         modifier = Modifier
             .conditional(margin != null) {
                 padding(
@@ -69,9 +83,12 @@ internal fun GravityImage(
                 height(height!!.dp)
             }
             .conditional(height == null && !isImageReady) {
-                height(0.dp)
+                height(if (isImageLoading) 36.dp else 0.dp)
             }
-            .conditional(layoutWidth == GravityLayoutWidth.MATCH_PARENT) {
+            // Flutter's non-flex snackbar image receives unbounded width and shrink-wraps.
+            // Compose Row gives a bounded remainder, so preserve that Flutter footprint explicitly.
+            .conditional(loadingInRow) { width(36.dp) }
+            .conditional((layoutWidth == GravityLayoutWidth.MATCH_PARENT && !loadingInRow) || (isImageLoading && width == null && !inRow)) {
                 fillMaxWidth()
             }
             .conditional(element.onClick != null) {
@@ -82,8 +99,26 @@ internal fun GravityImage(
                 ) { onClickCallback.invoke(element.onClick!!) }
             }
             .clip(RoundedCornerShape(cornerRadius)),
-        painter = painter,
-        contentDescription = null,
-        contentScale = contentScale,
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            modifier = Modifier
+                .conditional(width != null || layoutWidth == GravityLayoutWidth.MATCH_PARENT) { fillMaxWidth() }
+                .conditional(height != null) { fillMaxHeight() },
+            painter = painter,
+            contentDescription = null,
+            contentScale = contentScale,
+        )
+        if (isImageLoading) {
+            BoxWithConstraints(Modifier.matchParentSize()) {
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center)
+                        .size(minOf(36.dp, maxWidth, maxHeight))
+                        .semantics { invisibleToUser() },
+                    color = MaterialTheme.colorScheme.primary,
+                    strokeWidth = 4.dp,
+                )
+            }
+        }
+    }
 }

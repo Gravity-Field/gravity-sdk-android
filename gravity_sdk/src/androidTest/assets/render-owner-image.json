@@ -1,0 +1,72 @@
+{
+  "selector": "render-image",
+  "payload": [
+    {
+      "campaignId": "image",
+      "experienceId": "render",
+      "variationId": "image",
+      "decisionId": "render-image",
+      "contents": [
+        {
+          "contentId": "image",
+          "deliveryMethod": "inline",
+          "contentType": "native",
+          "variables": {
+            "frameUI": {
+              "container": {
+                "style": {
+                  "padding": {
+                    "top": 20,
+                    "left": 20,
+                    "right": 20,
+                    "bottom": 20
+                  },
+                  "backgroundColor": "#EEEEEE",
+                  "size": {
+                    "height": 220,
+                    "width": 320
+                  }
+                }
+              }
+            },
+            "elements": [
+              {
+                "type": "image",
+                "src": "http://127.0.0.1:18749/slow-image.png",
+                "style": {
+                  "size": {
+                    "width": 280,
+                    "height": 160
+                  }
+                }
+              }
+            ],
+            "onVisibleImpression": {
+              "action": "visible_impression"
+            }
+          },
+          "events": [
+            {
+              "type": "impression",
+              "urls": [
+                "http://127.0.0.1:18749/track/impression/image"
+              ]
+            },
+            {
+              "type": "visible_impression",
+              "urls": [
+                "http://127.0.0.1:18749/track/visible_impression/image"
+              ]
+            },
+            {
+              "type": "close",
+              "urls": [
+                "http://127.0.0.1:18749/track/close/image"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
