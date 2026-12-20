@@ -40,13 +40,18 @@ data class Event(
     val type: Action,
     val urls: List<String>,
 ) {
+    /** Type as the server sent it; [type] is UNKNOWN for names that are not an [Action]. */
+    internal var rawType: String? = null
+        private set
+
     companion object {
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): Event {
+            val rawType = json["type"] as String
             return Event(
-                type = Action.fromString(json["type"] as String),
+                type = Action.fromString(rawType),
                 urls = eventUrls(json)
-            )
+            ).also { it.rawType = rawType }
         }
     }
 }

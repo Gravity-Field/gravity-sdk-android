@@ -18,3 +18,13 @@ class ContentCloseEngagement(
     content: CampaignContent,
     campaign: Campaign
 ) : ContentEngagement(content, campaign)
+
+/**
+ * A click on content the app renders itself. Sends the URLs of the content's `click` event, or
+ * nothing when the server sent no such event. Do not send it for content rendered by the SDK:
+ * its buttons already track their actions, so the click would be counted twice.
+ */
+class ContentClickEngagement(
+    content: CampaignContent,
+    campaign: Campaign
+) : ContentEngagement(content, campaign)

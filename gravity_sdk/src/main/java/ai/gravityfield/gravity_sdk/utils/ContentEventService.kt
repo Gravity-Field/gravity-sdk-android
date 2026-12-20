@@ -162,6 +162,21 @@ internal class ContentEventService private constructor() {
         trackEngagement(onClose, content, sdk.apiKey)
     }
 
+    /** Content clicks have no [Action]: as an action, `click` would also enable buttons that use it. */
+    fun sendContentClick(content: CampaignContent) {
+        val event = content.events?.find { it.rawType == "click" } ?: return
+        val apiKey = GravitySDK.instance.apiKey
+        scope.launch {
+            try {
+                GravityRepository.instance.trackEngagementEvent(event.urls, apiKey)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Logger.e("ContentEvent", "Engagement delivery failed: ${describe(error)}", cause = error)
+            }
+        }
+    }
+
     /** Status or exception type only: exception text can carry URLs and response details. */
     private fun describe(error: Throwable?): String = when (error) {
         null -> "unknown"

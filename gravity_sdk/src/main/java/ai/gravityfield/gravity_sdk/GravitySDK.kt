@@ -18,6 +18,7 @@ import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.Action
 import ai.gravityfield.gravity_sdk.models.CampaignContent
 import ai.gravityfield.gravity_sdk.models.CancelEvent
+import ai.gravityfield.gravity_sdk.models.ContentClickEngagement
 import ai.gravityfield.gravity_sdk.models.ContentCloseEngagement
 import ai.gravityfield.gravity_sdk.models.ContentEngagement
 import ai.gravityfield.gravity_sdk.models.ContentLoadEvent
@@ -1604,6 +1605,8 @@ class GravitySDK private constructor(
                     engagement.campaign,
                     false
                 )
+
+            is ContentClickEngagement -> contentEventService.sendContentClick(engagement.content)
         }
     }
 
