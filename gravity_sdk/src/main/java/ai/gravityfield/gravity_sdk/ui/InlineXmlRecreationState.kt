@@ -183,7 +183,7 @@ internal class InlineXmlRecreationBinding {
     private var observer: LifecycleEventObserver? = null
 
     private fun sdkCacheAvailable(key: InlineXmlSelection): Boolean {
-        if (!GravitySDK.isInitialized || key.selection.rules != null) return false
+        if (!GravitySDK.isInitialized || key.selection.rules != null || key.selection.placeholderId != null) return false
         val page = key.selection.page ?: return false
         val sdk = GravitySDK.instance
         return if (key.list) sdk.getInlineListViewCache(key.selection.selector, page) != null

@@ -38,7 +38,7 @@ internal class InlineRecreationEntry internal constructor(val selection: InlineR
     @Synchronized fun validFor(version: Long?) = !loaded || ownerVersion == version
     @Synchronized fun snapshot(): Snapshot? = if (loaded) Snapshot(response, ownerVersion) else null
     @Synchronized fun record(response: ContentResponse?, version: Long?, visibility: ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions? = null, list: Boolean = false) {
-        response?.registerInlineVisibleImpressions(list)
+        response?.registerInlineVisibleImpressions(list, placeholderId = selection.placeholderId)
         if (loaded && ownerVersion != version) {
             productAnalytics = PresentationAnalytics()
         }

@@ -1395,13 +1395,15 @@ class GravitySDK private constructor(
         selector: String,
         pageContext: PageContext,
         rules: List<RtRule>?,
-    ): ContentResponse? = getContentBySelector(selector, pageContext, rules, inlinePlacement = true)
+        placeholderId: String? = null,
+    ): ContentResponse? = getContentBySelector(selector, pageContext, rules, inlinePlacement = true, placeholderId = placeholderId)
 
     private suspend fun getContentBySelector(
         selector: String,
         pageContext: PageContext,
         rules: List<RtRule>?,
         inlinePlacement: Boolean,
+        placeholderId: String? = null,
     ): ContentResponse? {
         requireInitialized()
         if (GravitySDK.instance !== this || inlinePlacement && !inlineIsActive) return null
@@ -1411,7 +1413,7 @@ class GravitySDK private constructor(
         return presentationGate.scoped {
             if (inlinePlacement && !inlineIsActive || !sessions.isCurrent(identity)) return@scoped null
             val accepted = if (inlinePlacement) response.preparingInlineVisibility() else response
-            if (inlinePlacement) accepted.registerInlineVisibleImpressions()
+            if (inlinePlacement) accepted.registerInlineVisibleImpressions(placeholderId = placeholderId)
             sendContentLoaded(accepted)
             accepted
         }

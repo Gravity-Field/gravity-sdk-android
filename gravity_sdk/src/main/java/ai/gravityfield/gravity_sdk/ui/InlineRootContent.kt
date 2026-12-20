@@ -5,9 +5,9 @@ import ai.gravityfield.gravity_sdk.network.Campaign
 import ai.gravityfield.gravity_sdk.network.ContentResponse
 
 /** Numbered content is opened only by open_step; single placements keep the first root. */
-internal fun Campaign?.inlineRootContent(): CampaignContent? = this?.payload?.asSequence()
+internal fun Campaign?.inlineRootContent(placeholderId: String? = null): CampaignContent? = this?.payload?.asSequence()
     ?.flatMap { it.contents.asSequence() }
-    ?.firstOrNull { it.step == null && it.placeholderId == null }
+    ?.firstOrNull { it.step == null && it.placeholderId == placeholderId }
     ?.takeIf { it.isInlineContentValid() }
 
 internal fun Campaign.inlineListRootContents(): List<CampaignContent> = payload
@@ -26,8 +26,8 @@ internal fun ContentResponse.preparingInlineVisibility(): ContentResponse = copy
 )
 
 /** Register before load callbacks so a host can report the first visible impression there. */
-internal fun ai.gravityfield.gravity_sdk.network.ContentResponse.registerInlineVisibleImpressions(list: Boolean = false, reset: Boolean = false) {
+internal fun ai.gravityfield.gravity_sdk.network.ContentResponse.registerInlineVisibleImpressions(list: Boolean = false, reset: Boolean = false, placeholderId: String? = null) {
     val contents = if (list) data.flatMap { it.inlineListRootContents() }
-        else listOfNotNull(data.firstOrNull().inlineRootContent())
+        else listOfNotNull(data.firstOrNull().inlineRootContent(placeholderId))
     contents.forEach { it.inlineVisibleImpression.register(reset) }
 }

@@ -39,29 +39,27 @@ import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Inline content whose recommendations follow [rules]; null omits rules from the request.
- * Changing rules reloads the placement and reports the impression of the new content.
- */
+/** Inline content with optional recommendation rules. */
 @Composable
 fun GravityInlineCompose(
-    modifier: Modifier,
-    selector: String,
-    pageContext: PageContext,
-    loader: (@Composable () -> Unit)?,
-    rules: List<RtRule>?,
+    modifier: Modifier, selector: String, pageContext: PageContext,
+    loader: (@Composable () -> Unit)?, rules: List<RtRule>?,
+) = GravityInlineCompose(modifier, selector, pageContext, loader, rules, placeholderId = null)
+
+/** Select a root locally by placeholder; changing the selection reloads this placement. */
+@Composable
+fun GravityInlineCompose(
+    modifier: Modifier, selector: String, pageContext: PageContext,
+    loader: (@Composable () -> Unit)?, rules: List<RtRule>? = null, placeholderId: String?,
 ) {
-    // A new rules selection starts a fresh placement: the previous request, content and impression are dropped.
-    key(selector, pageContext, rules, GravitySDK.instance.inlinePlacementVersion) {
-        InlineComposePlacement(modifier, selector, pageContext, loader, rules)
+    key(selector, pageContext, rules, placeholderId, GravitySDK.instance.inlinePlacementVersion) {
+        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId)
     }
 }
 
 @Composable
 fun GravityInlineCompose(
-    modifier: Modifier,
-    selector: String,
-    pageContext: PageContext,
+    modifier: Modifier, selector: String, pageContext: PageContext,
     loader: (@Composable () -> Unit)?,
 ) = GravityInlineCompose(modifier, selector, pageContext, loader, rules = null)
 
@@ -72,11 +70,12 @@ private fun InlineComposePlacement(
     pageContext: PageContext,
     loader: (@Composable () -> Unit)?,
     rules: List<RtRule>?,
+    placeholderId: String?,
 ) {
-    val recreation = rememberInlineRecreationState(selector, pageContext, rules)
+    val recreation = rememberInlineRecreationState(selector, pageContext, rules, placeholderId)
     var campaign by remember { mutableStateOf(recreation.snapshot()?.response?.data?.firstOrNull()) }
     var isLoading by remember { mutableStateOf(recreation.snapshot() == null) }
-    val restoredContent = campaign.inlineRootContent()
+    val restoredContent = campaign.inlineRootContent(placeholderId)
     var changedHeight by remember {
         mutableStateOf(if (recreation.snapshot() != null && restoredContent == null) 0.0
             else restoredContent?.variables?.frameUI?.container?.style?.size?.height)
@@ -94,13 +93,13 @@ private fun InlineComposePlacement(
                 load = { identity ->
                     loadedVersion = identity.inlineIdentityVersion
                     val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
-                    if (saved != null) saved.response else sdk.getInlineContentBySelector(selector, pageContext, rules)
+                    if (saved != null) saved.response else sdk.getInlineContentBySelector(selector, pageContext, rules, placeholderId)
                 },
                 loaded = { result ->
                     recreation.record(result, loadedVersion)
                     isLoading = false
                     campaign = result?.data?.firstOrNull()
-                    val content = campaign.inlineRootContent()
+                    val content = campaign.inlineRootContent(placeholderId)
                     val height = content?.variables?.frameUI?.container?.style?.size?.height
                     if (content == null) {
                         changedHeight = 0.0
@@ -125,7 +124,7 @@ private fun InlineComposePlacement(
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
-        val content = campaign.inlineRootContent()
+        val content = campaign.inlineRootContent(placeholderId)
 
         when {
             isLoading && loader != null -> loader()

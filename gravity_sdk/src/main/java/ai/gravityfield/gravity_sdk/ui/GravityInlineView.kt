@@ -69,6 +69,8 @@ class GravityInlineView @JvmOverloads constructor(
     private val cornerRadiusBottomEnd: Float
     private val loaderLayoutResId: Int
 
+    private var inlinePlaceholderId by mutableStateOf<String?>(null)
+
     init {
         // A temporary detach must keep the request and loaded content. The host lifecycle
         // still disposes the composition; detached stale requests wait for reattachment.
@@ -81,6 +83,7 @@ class GravityInlineView @JvmOverloads constructor(
         )
         selector = typedArray.getString(R.styleable.GravityInlineView_selector)
             ?: throw Exception("GravitySDK: selector must be provided to GravityInlineView")
+        inlinePlaceholderId = typedArray.getString(R.styleable.GravityInlineView_gravityPlaceholderId)
         colorInt = typedArray.getColor(
             R.styleable.GravityInlineView_color,
             ContextCompat.getColor(context, android.R.color.transparent)
@@ -101,6 +104,13 @@ class GravityInlineView @JvmOverloads constructor(
     }
 
     private var inlinePageContext by mutableStateOf<PageContext?>(null)
+
+    /** Reload this placement with a local root selection. */
+    fun setPlaceholderId(placeholderId: String?) {
+        if (inlinePlaceholderId == placeholderId) return
+        inlinePlaceholderId = placeholderId
+    }
+
     private var inlineRules by mutableStateOf<List<RtRule>?>(null)
 
     /** Reload this placement with recommendation rules; null omits rules from the request. */
@@ -128,17 +138,18 @@ class GravityInlineView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    internal fun xmlRecreationSelection() = InlineXmlSelection(false, InlineRecreationSelection(selector, inlinePageContext, inlineRules))
+    internal fun xmlRecreationSelection() = InlineXmlSelection(false, InlineRecreationSelection(selector, inlinePageContext, inlineRules, inlinePlaceholderId))
 
     @Composable
     override fun Content() {
         // Context and rules changes replace the placement, including its request and impression.
-        key(inlineRules, inlinePageContext, GravitySDK.instance.inlinePlacementVersion) {
+        key(inlineRules, inlinePlaceholderId, inlinePageContext, GravitySDK.instance.inlinePlacementVersion) {
             val pageContextProvider = remember {
                 PageContextProvider().apply { inlinePageContext?.let(::provide) }
             }
             GravityView(
                 selector,
+                inlinePlaceholderId,
                 colorInt,
                 cornerRadius,
                 cornerRadiusTopStart,
@@ -159,6 +170,7 @@ class GravityInlineView @JvmOverloads constructor(
 @Composable
 private fun GravityView(
     selector: String,
+    placeholderId: String?,
     colorInt: Int,
     cornerRadius: Float,
     cornerRadiusTopStart: Float,
@@ -195,7 +207,7 @@ private fun GravityView(
                         visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
                         loadedVersion = identity.inlineIdentityVersion
                         val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
-                        val cache = if (rules == null && GravitySDK.instance === sdk) sdk.getInlineViewCache(selector, it) else null
+                        val cache = if (rules == null && placeholderId == null && GravitySDK.instance === sdk) sdk.getInlineViewCache(selector, it) else null
                         if (saved != null) {
                             visibility = recreation.singleVisibility
                             saved.response
@@ -204,15 +216,15 @@ private fun GravityView(
                             cache.content
                         } else {
                             withContext(Dispatchers.Main) { isLoading = true }
-                            val response = sdk.getInlineContentBySelector(selector, it, rules)
-                            if (rules == null) visibility = sdk.putInlineViewCache(selector, it, InlineViewCache(response, singleVisibility = visibility), identity).singleVisibility
+                            val response = sdk.getInlineContentBySelector(selector, it, rules, placeholderId)
+                            if (rules == null && placeholderId == null) visibility = sdk.putInlineViewCache(selector, it, InlineViewCache(response, singleVisibility = visibility), identity).singleVisibility
                             response
                         }
                     },
                     loaded = { contentResponse ->
                         recreation.record(contentResponse, loadedVersion, visibility)
                         val campaign = contentResponse?.data?.firstOrNull()
-                        val content = campaign.inlineRootContent()
+                        val content = campaign.inlineRootContent(placeholderId)
                         val height = content?.variables?.frameUI?.container?.style?.size?.height
                         result = contentResponse
                         isLoading = false
@@ -221,7 +233,7 @@ private fun GravityView(
                     failed = { identity, _ ->
                         isLoading = false
                         changeHeight(0.0)
-                        if (rules == null) sdk.putInlineViewCache(selector, it, InlineViewCache(), identity)
+                        if (rules == null && placeholderId == null) sdk.putInlineViewCache(selector, it, InlineViewCache(), identity)
                     },
                 )
             }
@@ -255,7 +267,7 @@ private fun GravityView(
     ) {
         CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
         val campaign = result?.data?.firstOrNull()
-        val content = campaign.inlineRootContent()
+        val content = campaign.inlineRootContent(placeholderId)
         when {
             isLoading && loaderLayoutResId != -1 -> XmlLayoutCompose(layoutResId = loaderLayoutResId)
             campaign != null && content != null -> {
@@ -274,7 +286,7 @@ private fun GravityView(
                 val backgroundFit = style?.backgroundFit ?: ContentScale.Crop
                 val context = LocalContext.current
 
-                val scrollPosition = GravitySDK.instance.getInlineViewCache(
+                val scrollPosition = if (placeholderId != null) null else GravitySDK.instance.getInlineViewCache(
                     selector,
                     pageContext!!,
                 )?.scrollPosition
@@ -339,7 +351,7 @@ private fun GravityView(
                             LocalScrollProvider provides ScrollProvider(
                                 scrollPosition,
                                 onScrollChanged = { scrollPosition ->
-                                    GravitySDK.instance.updateInlineViewScrollPosition(
+                                    if (placeholderId == null) GravitySDK.instance.updateInlineViewScrollPosition(
                                         selector,
                                         pageContext!!,
                                         scrollPosition,
