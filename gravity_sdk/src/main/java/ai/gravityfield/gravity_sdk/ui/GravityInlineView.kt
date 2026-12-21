@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,8 @@ class GravityInlineView @JvmOverloads constructor(
     private val loaderLayoutResId: Int
 
     private var inlinePlaceholderId by mutableStateOf<String?>(null)
+    private var requestedHeight by mutableStateOf<Float?>(null)
+    private var onLoaded: (() -> Unit)? = null
 
     init {
         // A temporary detach must keep the request and loaded content. The host lifecycle
@@ -84,6 +87,10 @@ class GravityInlineView @JvmOverloads constructor(
         selector = typedArray.getString(R.styleable.GravityInlineView_selector)
             ?: throw Exception("GravitySDK: selector must be provided to GravityInlineView")
         inlinePlaceholderId = typedArray.getString(R.styleable.GravityInlineView_gravityPlaceholderId)
+        if (typedArray.hasValue(R.styleable.GravityInlineView_gravityContentHeight)) {
+            requestedHeight = typedArray.getDimension(R.styleable.GravityInlineView_gravityContentHeight, 0f) /
+                context.resources.displayMetrics.density
+        }
         colorInt = typedArray.getColor(
             R.styleable.GravityInlineView_color,
             ContextCompat.getColor(context, android.R.color.transparent)
@@ -109,6 +116,19 @@ class GravityInlineView @JvmOverloads constructor(
     fun setPlaceholderId(placeholderId: String?) {
         if (inlinePlaceholderId == placeholderId) return
         inlinePlaceholderId = placeholderId
+    }
+
+    /**
+     * Height of this placement in dp instead of the campaign height; also reserved while the
+     * content loads. A placement without content still collapses to zero. Null removes it.
+     */
+    fun setContentHeight(heightDp: Float?) {
+        requestedHeight = heightDp
+    }
+
+    /** Called on the main thread each time this placement has loaded content to show. */
+    fun setOnLoadedListener(listener: (() -> Unit)?) {
+        onLoaded = listener
     }
 
     private var inlineRules by mutableStateOf<List<RtRule>?>(null)
@@ -147,6 +167,9 @@ class GravityInlineView @JvmOverloads constructor(
             val pageContextProvider = remember {
                 PageContextProvider().apply { inlinePageContext?.let(::provide) }
             }
+            val loadedHeight = remember { mutableStateOf<InlineLoadedHeight?>(null) }
+            HostHeight(loadedHeight)
+            val recreation = rememberInlineXmlRecreationState(this@GravityInlineView, xmlRecreation, xmlRecreationSelection())
             GravityView(
                 selector,
                 inlinePlaceholderId,
@@ -159,9 +182,30 @@ class GravityInlineView @JvmOverloads constructor(
                 loaderLayoutResId,
                 pageContextProvider,
                 rules = inlineRules,
-                recreation = rememberInlineXmlRecreationState(this@GravityInlineView, xmlRecreation, xmlRecreationSelection()),
+                recreation = recreation,
+                // A rebound view reports only the load of its current page, rules and placeholder.
+                onLoaded = { if (recreation.selection == xmlRecreationSelection().selection) onLoaded?.invoke() },
             ) {
-                inlineHeight.update(this@GravityInlineView, it)
+                loadedHeight.value = it
+                if (requestedHeight == null) inlineHeight.update(this@GravityInlineView, it.dp)
+            }
+        }
+    }
+
+    /** Reads the heights apart from [Content]: recomposing that on a load would reload a detached placement. */
+    @Composable
+    private fun HostHeight(loadedHeight: State<InlineLoadedHeight?>) {
+        val requested = requestedHeight
+        val loaded = loadedHeight.value
+        val hasPage = inlinePageContext != null
+        var overridden by remember { mutableStateOf(false) }
+        LaunchedEffect(requested, loaded, hasPage) {
+            if (requested != null && hasPage) {
+                overridden = true
+                inlineHeight.update(this@GravityInlineView, if (loaded?.isEmpty == true) 0.0 else requested.toDouble())
+            } else if (overridden) {
+                overridden = false
+                inlineHeight.update(this@GravityInlineView, loaded?.dp)
             }
         }
     }
@@ -181,7 +225,8 @@ private fun GravityView(
     pageContextProvider: PageContextProvider,
     rules: List<RtRule>?,
     recreation: InlineRecreationEntry,
-    changeHeight: (Double?) -> Unit,
+    onLoaded: () -> Unit,
+    changeHeight: (InlineLoadedHeight) -> Unit,
 ) {
     var result by remember { mutableStateOf(recreation.snapshot()?.response) }
     var pageContext by remember { mutableStateOf(recreation.selection.page) }
@@ -199,6 +244,7 @@ private fun GravityView(
             request = scope.launch(Dispatchers.IO) {
                 val sdk = GravitySDK.awaitInitializedInstance()
                 var loadedVersion: Long? = null
+                var hasContent = false
                 var visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
                 sdk.loadInlineContent(
                     placementVersion = placementVersion,
@@ -226,16 +272,18 @@ private fun GravityView(
                         val campaign = contentResponse?.data?.firstOrNull()
                         val content = campaign.inlineRootContent(placeholderId)
                         val height = content?.variables?.frameUI?.container?.style?.size?.height
+                        hasContent = content != null
                         result = contentResponse
                         isLoading = false
-                        changeHeight(if (content == null) 0.0 else height)
+                        changeHeight(InlineLoadedHeight(if (content == null) 0.0 else height, isEmpty = content == null))
                     },
                     failed = { identity, _ ->
                         isLoading = false
-                        changeHeight(0.0)
+                        changeHeight(InlineLoadedHeight(0.0, isEmpty = true))
                         if (rules == null && placeholderId == null) sdk.putInlineViewCache(selector, it, InlineViewCache(), identity)
                     },
                 )
+                if (hasContent) recreation.notifyInlineLoaded(onLoaded)
             }
         }
 

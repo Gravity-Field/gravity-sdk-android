@@ -5,6 +5,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.session.SessionManager
+import ai.gravityfield.gravity_sdk.utils.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -59,6 +60,19 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
         if (accepted) return
         // An old user's result (including an error) says nothing about the current user.
         // Retry without touching the loading state or any content already on screen.
+    }
+}
+
+/** The height an inline load asked for: 0 without content, null when the campaign sets none. */
+internal class InlineLoadedHeight(val dp: Double?, val isEmpty: Boolean)
+
+/** Tells the host after the loaded state is applied and outside the SDK locks. */
+internal suspend fun InlineRecreationEntry.notifyInlineLoaded(onLoaded: () -> Unit) = withContext(Dispatchers.Main) {
+    if (!isCurrentIdentity()) return@withContext
+    try {
+        onLoaded()
+    } catch (e: Exception) {
+        Logger.e("Inline", "Host onLoaded callback failed", cause = e)
     }
 }
 

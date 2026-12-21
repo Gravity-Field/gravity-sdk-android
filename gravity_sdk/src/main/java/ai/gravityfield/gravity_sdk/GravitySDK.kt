@@ -195,6 +195,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 typealias ProductFilter = (Slot) -> Boolean
 typealias GravityEventCallback = (TrackingEvent) -> Unit
+/** Receives the content of a campaign the app renders itself (headless mode). */
+typealias GravityContentCallback = (GravityDataResponse<ContentResponse>) -> Unit
 
 class GravitySDK private constructor(
     internal val apiKey: String,
@@ -205,6 +207,7 @@ class GravitySDK private constructor(
     internal val uiSettings: UISettings?,
     private val inAppPreparation: InAppPreparation?,
     private val context: Context?,
+    private val gravityContentCallback: GravityContentCallback? = null,
 ) {
 
     companion object {
@@ -278,6 +281,43 @@ class GravitySDK private constructor(
             logLevel: LogLevel = LogLevel.NONE,
             inAppPreparation: InAppPreparation?,
         ) {
+            initializeInstance(context, apiKey, section, gravityEventCallback, null, productViewBuilder,
+                productFilter, uiSettings, logLevel, inAppPreparation)
+        }
+
+        /**
+         * [gravityContentCallback] is called on the main thread with the same response that
+         * [trackViewNoShow], [triggerEventNoShow], [getContentBySelectorWithDetails] and
+         * [getContentByCampaignIdWithDetails] return.
+         */
+        fun initialize(
+            context: Context,
+            apiKey: String,
+            section: String,
+            gravityEventCallback: GravityEventCallback,
+            gravityContentCallback: GravityContentCallback,
+            productViewBuilder: ProductViewBuilder? = null,
+            productFilter: ProductFilter? = null,
+            uiSettings: UISettings? = null,
+            logLevel: LogLevel = LogLevel.NONE,
+            inAppPreparation: InAppPreparation? = null,
+        ) {
+            initializeInstance(context, apiKey, section, gravityEventCallback, gravityContentCallback, productViewBuilder,
+                productFilter, uiSettings, logLevel, inAppPreparation)
+        }
+
+        private fun initializeInstance(
+            context: Context,
+            apiKey: String,
+            section: String,
+            gravityEventCallback: GravityEventCallback,
+            gravityContentCallback: GravityContentCallback?,
+            productViewBuilder: ProductViewBuilder?,
+            productFilter: ProductFilter?,
+            uiSettings: UISettings?,
+            logLevel: LogLevel,
+            inAppPreparation: InAppPreparation?,
+        ) {
             Logger.configure(logLevel)
             Prefs.initialize(context)
             DeviceUtils.initialize(context)
@@ -304,6 +344,7 @@ class GravitySDK private constructor(
                     uiSettings,
                     inAppPreparation,
                     context.applicationContext,
+                    gravityContentCallback,
                 )
                 sdk.inlineContentScope = inlineScope
                 // Another key or section has its own queue: the old one stops until it comes back.
@@ -936,6 +977,7 @@ class GravitySDK private constructor(
                         if (!canFetchHeadless(snapshot)) return@scoped null
                         val accepted = result.copy(delayTime = (id.delayTime ?: 0).coerceAtLeast(0))
                         sendContentLoaded(accepted.data, accepted.delayTime)
+                        callbackContent(accepted)
                         accepted
                     }
                 }
@@ -1453,6 +1495,7 @@ class GravitySDK private constructor(
         return presentationGate.scoped {
             if (!sessions.isCurrent(identity)) return@scoped null
             sendContentLoaded(response.data)
+            callbackContent(response)
             response
         }
     }
@@ -1740,7 +1783,10 @@ class GravitySDK private constructor(
         )?.let { it.copy(data = it.data.selectRequestedVariation(campaignId)) } ?: return null
         return presentationGate.scoped {
             if (!sessions.isCurrent(currentUser)) return@scoped null
-            if (notifyContentLoaded) sendContentLoaded(response.data)
+            if (notifyContentLoaded) {
+                sendContentLoaded(response.data)
+                callbackContent(response)
+            }
             response
         }
     }
@@ -2513,6 +2559,14 @@ class GravitySDK private constructor(
             }
 
             else -> {}
+        }
+    }
+
+    private fun callbackContent(response: GravityDataResponse<ContentResponse>) {
+        val callback = gravityContentCallback ?: return
+        mainScope.launch {
+            try { callback(response) }
+            catch (e: Exception) { Logger.e(TAG, "Host content callback failed", cause = e) }
         }
     }
 

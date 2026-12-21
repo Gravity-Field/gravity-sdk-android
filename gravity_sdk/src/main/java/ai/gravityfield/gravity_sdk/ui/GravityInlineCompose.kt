@@ -28,12 +28,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +55,23 @@ fun GravityInlineCompose(
     loader: (@Composable () -> Unit)?, rules: List<RtRule>? = null, placeholderId: String?,
 ) {
     key(selector, pageContext, rules, placeholderId, GravitySDK.instance.inlinePlacementVersion) {
-        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId)
+        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId, contentHeight = null, onLoaded = null)
+    }
+}
+
+/**
+ * [onLoaded] is called on the main thread each time this placement has loaded content to show.
+ * [contentHeight] replaces the campaign height and is also reserved while the content loads;
+ * a placement without content still collapses to zero.
+ */
+@Composable
+fun GravityInlineCompose(
+    modifier: Modifier, selector: String, pageContext: PageContext,
+    loader: (@Composable () -> Unit)?, rules: List<RtRule>? = null, placeholderId: String? = null,
+    onLoaded: (() -> Unit)?, contentHeight: Dp? = null,
+) {
+    key(selector, pageContext, rules, placeholderId, GravitySDK.instance.inlinePlacementVersion) {
+        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId, contentHeight, onLoaded)
     }
 }
 
@@ -71,7 +89,10 @@ private fun InlineComposePlacement(
     loader: (@Composable () -> Unit)?,
     rules: List<RtRule>?,
     placeholderId: String?,
+    contentHeight: Dp?,
+    onLoaded: (() -> Unit)?,
 ) {
+    val latestOnLoaded by rememberUpdatedState(onLoaded)
     val recreation = rememberInlineRecreationState(selector, pageContext, rules, placeholderId)
     var campaign by remember { mutableStateOf(recreation.snapshot()?.response?.data?.firstOrNull()) }
     var isLoading by remember { mutableStateOf(recreation.snapshot() == null) }
@@ -80,6 +101,7 @@ private fun InlineComposePlacement(
         mutableStateOf(if (recreation.snapshot() != null && restoredContent == null) 0.0
             else restoredContent?.variables?.frameUI?.container?.style?.size?.height)
     }
+    var isEmpty by remember { mutableStateOf(recreation.snapshot() != null && restoredContent == null) }
 
     val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(selector, rules, recreation) {
@@ -88,6 +110,7 @@ private fun InlineComposePlacement(
         val sdk = GravitySDK.awaitInitializedInstance()
         withContext(Dispatchers.IO) {
             var loadedVersion: Long? = null
+            var hasContent = false
             sdk.loadInlineContent(
                 placementVersion = placementVersion,
                 load = { identity ->
@@ -101,6 +124,8 @@ private fun InlineComposePlacement(
                     campaign = result?.data?.firstOrNull()
                     val content = campaign.inlineRootContent(placeholderId)
                     val height = content?.variables?.frameUI?.container?.style?.size?.height
+                    hasContent = content != null
+                    isEmpty = content == null
                     if (content == null) {
                         changedHeight = 0.0
                     } else if (height != null) {
@@ -109,16 +134,19 @@ private fun InlineComposePlacement(
                 },
                 failed = { _, _ ->
                     isLoading = false
+                    isEmpty = true
                     changedHeight = 0.0
                 },
             )
+            if (hasContent) recreation.notifyInlineLoaded { latestOnLoaded?.invoke() }
         }
     }
 
+    val height = if (contentHeight != null && !isEmpty) contentHeight else changedHeight?.dp
     Box(
         modifier = Modifier
-            .conditional(changedHeight != null) {
-                height(changedHeight!!.dp)
+            .conditional(height != null) {
+                height(height!!)
             }
             .then(modifier),
         contentAlignment = Alignment.Center,

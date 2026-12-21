@@ -973,4 +973,52 @@ class HeadlessCampaignWireTest {
         }
         assertTrue(recorded.all { it.path == "/visit" || it.path == "/choose" })
     }
+
+    @Test fun contentCallbackReceivesTheReturnedResponseOfEveryHeadlessMethod() = runBlocking {
+        val received = CopyOnWriteArrayList<GravityDataResponse<ContentResponse>>()
+        sdk.dispose()
+        GravitySDK.initialize(RuntimeEnvironment.getApplication(), "headless-key", "headless-section", { callbacks += it },
+            gravityContentCallback = {
+                assertSame(Looper.getMainLooper(), Looper.myLooper())
+                received += it
+                error("a failing host callback must not break the call")
+            })
+        sdk = GravitySDK.instance
+        sdk.setOptions(null, null, url)
+        sdk.isFetchContentOnTrack = true
+        contents["c"] = content("c")
+        contents["selector"] = content("selector")
+        campaigns("c" to 1)
+        for ((name, call) in listOf<Pair<String, suspend () -> GravityDataResponse<ContentResponse>?>>(
+            "view" to { sdk.trackViewNoShow(page) },
+            "event" to { sdk.triggerEventNoShow(events, page) },
+            "selector" to { sdk.getContentBySelectorWithDetails("custom", page) },
+            "campaign" to { sdk.getContentByCampaignIdWithDetails("c", page) },
+        )) {
+            received.clear()
+            val returned = withContext(Dispatchers.IO) { call() }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNotNull(name, returned)
+            assertEquals(name, 1, received.size)
+            assertSame(name, returned, received.single())
+        }
+        received.clear()
+        campaigns()
+        assertNull(withContext(Dispatchers.IO) { sdk.trackViewNoShow(page) })
+        withContext(Dispatchers.IO) { sdk.getContentBySelector("custom", page); sdk.getContentByCampaignId("c", page) }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("no campaign, or a method that does not return raw JSON", 0, received.size)
+    }
+
+    /** Every call shape of the earlier overloads still compiles and picks one overload. */
+    @Suppress("unused")
+    private fun compileFixture(context: android.content.Context, preparation: InAppPreparation?) {
+        GravitySDK.initialize(context, "", "", {})
+        GravitySDK.initialize(context, "", "", { _ -> }, null)
+        GravitySDK.initialize(context, "", "", {}, null, { true })
+        GravitySDK.initialize(context, "", "", {}, productFilter = { true }, logLevel = ai.gravityfield.gravity_sdk.utils.LogLevel.NONE)
+        GravitySDK.initialize(context, "", "", {}, inAppPreparation = preparation)
+        GravitySDK.initialize(context, "", "", {}, {})
+        GravitySDK.initialize(context, "", "", {}, gravityContentCallback = { it.json }, inAppPreparation = preparation)
+    }
 }

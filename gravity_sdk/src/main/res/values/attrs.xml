@@ -15,6 +15,7 @@
 
     <declare-styleable name="GravityInlineView">
         <attr name="gravityPlaceholderId" format="string" />
+        <attr name="gravityContentHeight" format="dimension" />
         <attr name="selector" />
         <attr name="color" />
         <attr name="cornerRadius" />

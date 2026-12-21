@@ -30,7 +30,9 @@ class InlineXmlReloadHeightTest(private val height: String) {
     @Test fun rulesReloadKeepsContentHeightWhileLoading() = exercise(true, false)
     @Test fun latestHostHeightIsRestoredForContentWithoutHeight() = exercise(false, true)
 
-    private fun exercise(rules: Boolean, overrideHeight: Boolean) {
+    @Test fun requestedHeightIsKeptWhileLoadingAndEachLoadIsReported() = exercise(true, false, requested = 180)
+
+    private fun exercise(rules: Boolean, overrideHeight: Boolean, requested: Int? = null) {
         awaitInlinePortrait(compose)
         val ins = InstrumentationRegistry.getInstrumentation()
         val events = CopyOnWriteArrayList<TrackingEvent>()
@@ -48,6 +50,7 @@ class InlineXmlReloadHeightTest(private val height: String) {
         }
         lateinit var host: GravityInlineView
         var density = 1f
+        var loads = 0
         val page = PageContext(ContextType.OTHER, emptyList(), "/height-a")
         ins.runOnMainSync {
             GravitySDK.instance.errorReportingEnabled = false
@@ -58,6 +61,8 @@ class InlineXmlReloadHeightTest(private val height: String) {
                 density = activity.resources.displayMetrics.density
                 FrameLayout(activity).apply {
                     host = LayoutInflater.from(activity).inflate(ai.gravityfield.gravity_sdk.test.R.layout.inline_context, null) as GravityInlineView
+                    requested?.let { host.setContentHeight(it.toFloat()) }
+                    host.setOnLoadedListener { loads++ }
                     host.init(page)
                     addView(host, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                         if (this@InlineXmlReloadHeightTest.height == "140dp") (140 * density).toInt() else ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -66,8 +71,8 @@ class InlineXmlReloadHeightTest(private val height: String) {
         }
         try {
             ActivityScenario.launch(InlineVisibilityRecoveryActivity::class.java).use {
-                compose.waitUntil(8000) { events.any { it is ContentVisibleImpressionEvent } && host.height == (300 * density).toInt() }
-                val expected = ((if (overrideHeight) 220 else 300) * density).toInt()
+                compose.waitUntil(8000) { events.any { it is ContentVisibleImpressionEvent } && host.height == ((requested ?: 300) * density).toInt() }
+                val expected = ((requested ?: if (overrideHeight) 220 else 300) * density).toInt()
                 ins.runOnMainSync {
                     if (overrideHeight) host.layoutParams = host.layoutParams.apply { this.height = expected }
                 }
@@ -87,6 +92,7 @@ class InlineXmlReloadHeightTest(private val height: String) {
                 release.countDown()
                 compose.waitUntil(8000) { events.count { it is ContentVisibleImpressionEvent } == 2 }
                 assertEquals(expected, host.height)
+                assertEquals(2, loads)
                 assertEquals(2, server.recorded.count { it.path.endsWith("/choose") })
             }
         } finally {
