@@ -197,8 +197,8 @@ internal class SessionManager(
         val next = User(custom = userId, ses = sessionId)
         if (custom != next) {
             if (custom?.custom != userId) eventVersion++
+            inlineIdentity.setUser(custom, next)
             custom = next
-            inlineIdentity.setUser(next)
             changeContentIdentity().complete(Unit)
         }
     }

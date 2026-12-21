@@ -27,8 +27,10 @@ internal class InlineIdentity {
             version = ++sequence // The temporary anonymous owner cannot use custom-user content.
         }
     }
-    fun setUser(user: User) {
-        version = candidate?.takeIf { it.user == user }?.version ?: ++sequence
+    /** A new session of the same user keeps the loaded content. */
+    fun setUser(previous: User?, user: User) {
+        val owner = candidate ?: previous?.let { Candidate(it, version) }
+        version = owner?.takeIf { it.user.custom == user.custom }?.version ?: ++sequence
         candidate = null
         placementVersion = version
     }

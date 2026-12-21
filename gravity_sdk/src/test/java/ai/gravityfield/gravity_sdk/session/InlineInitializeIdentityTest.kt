@@ -29,7 +29,7 @@ class InlineInitializeIdentityTest {
         assertFalse(sessions.isCurrent(old))
         assertEquals(old.inlineIdentityVersion, sessions.snapshot().inlineIdentityVersion)
     }
-    @Test fun differentUsersAndSessionsDoNotResurrectEarlierOwnership() {
+    @Test fun onlyADifferentUserEndsInlineOwnership() {
         val sessions = sessions()
         sessions.setUser("first", "session")
         val first = sessions.snapshot().inlineIdentityVersion
@@ -38,7 +38,7 @@ class InlineInitializeIdentityTest {
         assertNotEquals(first, sessions.snapshot().inlineIdentityVersion)
         val restored = sessions.snapshot().inlineIdentityVersion
         sessions.setUser("first", "different-session")
-        assertNotEquals(restored, sessions.snapshot().inlineIdentityVersion)
+        assertEquals(restored, sessions.snapshot().inlineIdentityVersion)
     }
     @Test fun aDifferentUserAfterInitializeDiscardsTheSameUserCandidate() {
         val sessions = sessions()

@@ -38,7 +38,11 @@ class InlineIdentityChangeTest {
     @Test fun xmlListReloadsAfterSetUser() = checkIdentity("list", false)
     @Test fun xmlListReloadsAfterResetUser() = checkIdentity("list", true)
 
-    private fun checkIdentity(kind: String, reset: Boolean) = runBlocking<Unit> {
+    @Test fun composeKeepsContentForNewSessionOfSameUser() = checkIdentity("compose", false, sameUser = true)
+    @Test fun xmlViewKeepsContentForNewSessionOfSameUser() = checkIdentity("single", false, sameUser = true)
+    @Test fun xmlListKeepsContentForNewSessionOfSameUser() = checkIdentity("list", false, sameUser = true)
+
+    private fun checkIdentity(kind: String, reset: Boolean, sameUser: Boolean = false) = runBlocking<Unit> {
         val list = kind == "list"
         val bodies = CopyOnWriteArrayList<JSONObject>()
         val events = CopyOnWriteArrayList<TrackingEvent>()
@@ -95,6 +99,16 @@ class InlineIdentityChangeTest {
             }
             awaitImpression("content-first")
             repeat(20) { pump(); delay(5) }
+            if (sameUser) {
+                GravitySDK.instance.setUser("first", "second-session")
+                repeat(20) { pump(); delay(5) }
+                GravitySDK.initialize(activity.get(), "inline-rules", "section", { events += it })
+                repeat(20) { pump(); delay(5) }
+                GravitySDK.instance.setUser("first", "third-session")
+                repeat(20) { pump(); delay(5) }
+                assertEquals("The same user keeps loaded content", 1, bodies.size)
+                assertEquals(listOf("content-first"), impressions())
+            }
             if (reset) GravitySDK.instance.resetUser() else GravitySDK.instance.setUser("second", "session")
             val expected = if (reset) "anonymous" else "second"
             awaitImpression("content-$expected")
