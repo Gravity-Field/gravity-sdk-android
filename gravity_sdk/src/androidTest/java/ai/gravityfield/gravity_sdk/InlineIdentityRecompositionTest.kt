@@ -55,23 +55,27 @@ class InlineIdentityRecompositionTest {
     @get:Rule val configuration = SdkConfigurationRule()
     private val events = CopyOnWriteArrayList<TrackingEvent>()
 
-    @Test fun equalContextRecompositionKeepsVisibleContentAfterSetUser() = fixture { scenario, server ->
+    @Test fun setUserReloadsVisibleContentOnceAndRecreationKeepsIt() = fixture { scenario, server ->
         rendered("Inline first")
         compose.waitUntil(5000) { impressions() == 1 }
         compose.runOnIdle {
             GravitySDK.instance.setUser("second", "session")
             InlineIdentityFixture.tick.intValue++
         }
+        rendered("Inline second")
+        compose.waitUntil(5000) { impressions() == 2 }
+        compose.runOnIdle { InlineIdentityFixture.tick.intValue++ }
         compose.waitForIdle()
         Thread.sleep(700)
         compose.waitForIdle()
-        assertEquals("An unrelated recomposition is not a new load", 1, chooses(server))
-        assertEquals(1, impressions())
-        compose.onNodeWithText("Inline first").assertIsDisplayed()
+        assertEquals("An unrelated recomposition is not a new load", 2, chooses(server))
+        assertEquals(2, impressions())
         scenario.recreate()
         rendered("Inline second")
-        compose.waitUntil(5000) { impressions() == 2 }
+        Thread.sleep(700)
+        compose.waitForIdle()
         assertEquals(2, chooses(server))
+        assertEquals(2, impressions())
         compose.onNodeWithText("Inline first").assertDoesNotExist()
     }
 

@@ -52,7 +52,8 @@ class InlineLifecycleMatrixTest(private val host: String, private val first: Str
                 choose += if (active || (host == "compose" && (main || first == "failure"))) 2 else 1
                 showings++
             }
-            "user_recomposition" -> if (active) { choose++; showings++ }
+            // A new user reloads every placement; the older baseline reloaded only a request in flight.
+            "user_recomposition" -> if (active || !main) { choose++; showings++ }
             "page" -> if (host != "compose" || !main) { choose++; showings++ }
                 else if (active) showings++
         }

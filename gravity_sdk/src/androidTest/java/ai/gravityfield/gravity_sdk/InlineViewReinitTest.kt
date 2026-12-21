@@ -75,17 +75,17 @@ class InlineViewReinitTest {
         assertEquals(3, server.recorded.count { it.path.endsWith("/choose") })
         assertImpressions("/old", "/new", "/new")
         server.chooseResponder = { data(location(it)) }
-        // Returning to a previous page is a new showing backed by its existing cache entry.
+        // Returning to a previous page shows its cached load, which has already been counted.
         compose.runOnIdle { view.init(original) }
-        rendered("/old"); assertImpressions("/old", "/new", "/new", "/old")
+        rendered("/old"); Thread.sleep(700); assertImpressions("/old", "/new", "/new")
         assertEquals(3, server.recorded.count { it.path.endsWith("/choose") })
     }
-    @Test fun returningToCachedPageReportsANewImpressionWithoutAnotherChoose() = fixture { server ->
+    @Test fun returningToCachedPageNeitherLoadsNorCountsItAgain() = fixture { server ->
         show(); rendered("/old"); assertImpressions("/old")
         compose.runOnIdle { view.init(updated) }
         rendered("/new"); assertImpressions("/old", "/new")
         compose.runOnIdle { view.init(original) }
-        rendered("/old"); assertImpressions("/old", "/new", "/old")
+        rendered("/old"); Thread.sleep(700); assertImpressions("/old", "/new")
         assertEquals(2, server.recorded.count { it.path.endsWith("/choose") })
     }
     @Test fun reinitRejectsThePreviousContextReply() = fixture { server ->
