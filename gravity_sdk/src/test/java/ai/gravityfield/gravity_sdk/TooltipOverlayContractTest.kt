@@ -1300,6 +1300,8 @@ class TooltipOverlayContractTest {
                 install(ContentNegotiation) { json(Json { encodeDefaults=true }) }
             }
             field.set(repository,client)
+            // The harness starts loads itself: finish setUser's own anchor work before a test marks it ready.
+            sdk.pump()
         }
         suspend fun load(selector:String="a",requester:AnchorRegistration?=null) {
             val pending=scope.async {
