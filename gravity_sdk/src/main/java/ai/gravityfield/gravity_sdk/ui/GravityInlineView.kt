@@ -1,6 +1,8 @@
 package ai.gravityfield.gravity_sdk.ui
 
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.LocalAppFont
+import ai.gravityfield.gravity_sdk.rememberAppFont
 import ai.gravityfield.gravity_sdk.LocalScrollProvider
 import ai.gravityfield.gravity_sdk.R
 import ai.gravityfield.gravity_sdk.extensions.conditional
@@ -313,7 +315,7 @@ private fun GravityView(
             .clip(shape),
         contentAlignment = Alignment.Center
     ) {
-        CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
+        CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics, LocalAppFont provides rememberAppFont()) {
         val campaign = result?.data?.firstOrNull()
         val content = campaign.inlineRootContent(placeholderId)
         when {

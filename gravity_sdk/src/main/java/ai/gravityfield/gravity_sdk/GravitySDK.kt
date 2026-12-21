@@ -2812,6 +2812,13 @@ internal val LocalAppFont = compositionLocalOf<FontFamily> {
     FontFamily.Default
 }
 
+/** The font from UISettings, for inline placements composed inside the host's own tree. */
+@Composable
+internal fun rememberAppFont(): FontFamily {
+    val fontResId = GravitySDK.instance.uiSettings?.fontResId
+    return remember(fontResId) { fontResId?.let { FontFamily(Font(it)) } ?: FontFamily.Default }
+}
+
 internal val LocalScrollProvider = compositionLocalOf<ScrollProvider?> {
     null
 }

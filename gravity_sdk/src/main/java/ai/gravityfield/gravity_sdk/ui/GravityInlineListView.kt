@@ -3,6 +3,8 @@ package ai.gravityfield.gravity_sdk.ui
 import ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions
 import ai.gravityfield.gravity_sdk.utils.ContentEventService
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.LocalAppFont
+import ai.gravityfield.gravity_sdk.rememberAppFont
 import ai.gravityfield.gravity_sdk.LocalScrollProvider
 import ai.gravityfield.gravity_sdk.R
 import ai.gravityfield.gravity_sdk.extensions.conditional
@@ -344,7 +346,7 @@ private fun ItemListView(
     ) {
         items(items.size) { index ->
             val item = items[index]
-            CompositionLocalProvider(LocalPresentationAnalytics provides cardImpressions.productAnalytics("$index:${item.content.contentId}")) {
+            CompositionLocalProvider(LocalPresentationAnalytics provides cardImpressions.productAnalytics("$index:${item.content.contentId}"), LocalAppFont provides rememberAppFont()) {
             InlineListCardImpressions(cardImpressions, "$index:${item.content.contentId}",
                 onImpression = { if (listEventConfigured(item.content, item.content.variables?.onImpression)) ContentEventService.instance.sendContentImpression(item.content, item.campaign) },
                 onVisible = { if (listEventConfigured(item.content, item.content.variables?.onVisibleImpression)) ContentEventService.instance.sendInlineListVisibleImpression(item.content, item.campaign) },

@@ -1,6 +1,8 @@
 package ai.gravityfield.gravity_sdk.ui
 
 import ai.gravityfield.gravity_sdk.GravitySDK
+import ai.gravityfield.gravity_sdk.LocalAppFont
+import ai.gravityfield.gravity_sdk.rememberAppFont
 import ai.gravityfield.gravity_sdk.extensions.conditional
 import ai.gravityfield.gravity_sdk.models.PageContext
 import ai.gravityfield.gravity_sdk.models.RtRule
@@ -151,7 +153,7 @@ private fun InlineComposePlacement(
             .then(modifier),
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics) {
+        CompositionLocalProvider(LocalPresentationAnalytics provides recreation.productAnalytics, LocalAppFont provides rememberAppFont()) {
         val content = campaign.inlineRootContent(placeholderId)
 
         when {
