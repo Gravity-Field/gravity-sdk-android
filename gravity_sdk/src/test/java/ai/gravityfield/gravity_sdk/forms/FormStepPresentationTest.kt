@@ -19,9 +19,9 @@ import org.robolectric.annotation.Config
 @OptIn(ExperimentalCoroutinesApi::class)
 class FormStepPresentationTest {
     @get:org.junit.Rule val configuration = SdkConfigurationRule()
-    @Test fun submitStepHonorsLockBeforePreparation() = exercise(before = true, unlock = false)
-    @Test fun submitStepHonorsLockDuringPreparation() = exercise(before = false, unlock = false)
-    @Test fun submitStepHonorsRevisionAcrossUnlock() = exercise(before = false, unlock = true)
+    @Test fun submitStepOpensWhenLockedBeforePreparation() = exercise(before = true, unlock = false)
+    @Test fun submitStepOpensWhenLockedDuringPreparation() = exercise(before = false, unlock = false)
+    @Test fun submitStepOpensAcrossLockAndUnlock() = exercise(before = false, unlock = true)
 
     private fun exercise(before: Boolean, unlock: Boolean) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -51,15 +51,13 @@ class FormStepPresentationTest {
                 "default" to mapOf("do" to listOf(mapOf("effect" to "open_step", "step" to 2)))))
             sdk.onClickHandler(click, source, campaign, host.get(), opening = form.opening)
             runCurrent()
-            if (before) {
-                assertFalse("Locked presentation must not start step preparation", entered.isCompleted)
-            } else {
-                assertTrue(entered.isCompleted)
+            assertTrue("A lock stops new in-apps, not the next step of an open form", entered.isCompleted)
+            if (!before) {
                 sdk.lockPresentation()
                 if (unlock) sdk.unlockPresentation()
             }
             release.complete(Unit); runCurrent()
-            assertFalse("A stale or locked submission must keep the source step", replaced)
+            assertTrue("The next step replaces the submitted form", replaced)
         } finally {
             release.complete(Unit); sdk.unlockPresentation(); sdk.dispose(); runCurrent()
             host.pause().stop().destroy(); server.stop(); Dispatchers.resetMain()

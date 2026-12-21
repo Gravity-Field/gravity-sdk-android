@@ -34,8 +34,8 @@ class InlineLifecycleRegressionTest {
     @Test fun identityChangeBeforeNextFrameChoosesOnce() = checkIdentity("compose", "race")
     @Test fun composeRestoredOwnerReportsFirstFrameOnce() = checkIdentity("compose", "bridge")
     @Test fun xmlRestoredOwnerReportsFirstFrameOnce() = checkIdentity("single", "bridge")
-    @Test fun composeDisposedPlacementDoesNotReload() = checkIdentity("compose", "dispose")
-    @Test fun xmlListDisposedPlacementDoesNotReload() = checkIdentity("list", "dispose")
+    @Test fun composeDisposedPlacementFollowsTheNextUser() = checkIdentity("compose", "dispose")
+    @Test fun xmlListDisposedPlacementFollowsTheNextUser() = checkIdentity("list", "dispose")
 
     private fun checkIdentity(kind: String, scenario: String) = runBlocking<Unit> {
         val list = kind == "list"
@@ -130,7 +130,8 @@ class InlineLifecycleRegressionTest {
                 GravitySDK.instance.dispose()
                 GravitySDK.instance.setUser("after-dispose", "session")
                 repeat(70) { pump(); delay(5) }
-                assertEquals("Disposed placements must not request content", 1, bodies.size)
+                assertEquals("One reload for the next user", 2, bodies.size)
+                assertEquals("after-dispose", bodies.last().getJSONObject("user").getString("custom"))
             }
         } finally {
             release.countDown()

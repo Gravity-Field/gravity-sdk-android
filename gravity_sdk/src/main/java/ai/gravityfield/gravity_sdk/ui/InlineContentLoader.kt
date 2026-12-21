@@ -12,18 +12,27 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+/** False when a repeated initialize replaced this instance: the same placement loads again from the new one.
+ * Without [mayReload] it ends as failed, so a host that initializes on every load cannot repeat it forever. */
 internal suspend fun <T> GravitySDK.loadInlineContent(
     placementVersion: Long? = null,
+    mayReload: Boolean = true,
     awaitActive: suspend () -> Unit = {},
     load: suspend (SessionManager.Request) -> T,
     loaded: (T) -> Unit,
     failed: (SessionManager.Request, Throwable) -> Unit,
-) {
+): Boolean {
     fun currentPlacement() = inlineIsActive && (placementVersion == null || inlinePlacementVersion == placementVersion)
+    suspend fun finished(): Boolean {
+        if (GravitySDK.instance.let { it === this || it.inlinePlacementVersion != placementVersion }) return true
+        if (mayReload) return false
+        withContext(Dispatchers.Main) { failed(userIdentitySnapshot(), IllegalStateException("SDK replaced")) }
+        return true
+    }
     while (true) {
         currentCoroutineContext().ensureActive()
         awaitActive()
-        if (!currentPlacement()) return
+        if (!currentPlacement()) return finished()
         val identity = inlineUserIdentitySnapshot()
         val result = try {
             Result.success(load(identity))
@@ -33,7 +42,7 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
             Result.failure(error)
         }
         val accepted = withContext(Dispatchers.Main) {
-            if (!currentPlacement()) return@withContext true
+            if (!currentPlacement()) return@withContext null
             var applied = false
             withCurrentUser(identity, stale = {}) {
                 val failure = result.exceptionOrNull() ?: try {
@@ -57,7 +66,8 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
             }
             applied
         }
-        if (accepted) return
+        if (accepted == null) return finished()
+        if (accepted) return true
         // An old user's result (including an error) says nothing about the current user.
         // Retry without touching the loading state or any content already on screen.
     }

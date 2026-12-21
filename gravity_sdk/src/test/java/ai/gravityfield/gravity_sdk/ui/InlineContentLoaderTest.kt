@@ -227,7 +227,7 @@ class InlineContentLoaderTest {
         }
     }
 
-    private suspend fun finishOnMain(task: Deferred<Unit>) = withTimeout(5000) {
+    private suspend fun finishOnMain(task: Deferred<*>) = withTimeout(5000) {
         while (!task.isCompleted) {
             shadowOf(Looper.getMainLooper()).idle()
             delay(1)

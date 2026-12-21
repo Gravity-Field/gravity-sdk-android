@@ -327,7 +327,8 @@ class GravitySDK private constructor(
             val previous = _instance
             val sdk: GravitySDK
             val inlineScope = previous?.takeIf {
-                it.apiKey == apiKey && it.section == section && it.productFilter === productFilter
+                // Not the filter: a lambda created on every initialize would reload every placement.
+                it.apiKey == apiKey && it.section == section
             }?.inlineContentScope ?: Any()
             try {
                 GravityRepository.sessionManager.initialize(inlineScope)
@@ -785,7 +786,7 @@ class GravitySDK private constructor(
     internal fun inlineUserIdentitySnapshot(): SessionManager.Request = sessions.inlineSnapshot()
     internal val inlineIdentityVersion: Long get() = sessions.inlineVersion()
     internal val inlinePlacementVersion: Long get() = sessions.inlinePlacementVersion()
-    internal val inlineIsActive: Boolean get() = !headlessDisposed && _instance === this
+    internal val inlineIsActive: Boolean get() = _instance === this
     internal fun withCurrentUser(
         identity: SessionManager.Request,
         stale: () -> Unit,
@@ -1582,12 +1583,14 @@ class GravitySDK private constructor(
         sourceForm: FormBinding? = null,
         sourceOpeningSequence: Long? = null,
         sourceIsCurrent: (() -> Boolean)? = null,
+        ignoresPresentationLock: Boolean = false,
         afterShown: (() -> Unit)? = null,
         isEligible: () -> Boolean = { true },
     ): Boolean {
         val openingSequence = sourceOpeningSequence ?: inAppOpeningSequence
         fun canPresent() = isEligible() && GravitySDK.instance === this@GravitySDK &&
-            presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked) &&
+            (if (ignoresPresentationLock) isActivityActive(activity)
+                else presentationRevision.canPresent(revision, isActivityActive(activity), isPresentationLocked)) &&
             (sourceOpeningSequence == null || openingSequence == inAppOpeningSequence) &&
             (sourceForm == null || sourceForm.owns && openingSequence == inAppOpeningSequence && !sourceForm.session.finished && sessions.isCurrent(sourceForm.identity)) && sourceIsCurrent?.invoke() != false
         if (!withContext(Dispatchers.Main.immediate) { canPresent() }) return false
@@ -1995,6 +1998,8 @@ class GravitySDK private constructor(
                         prepareAndShowBackendContent(activity, target, form.campaign, revision,
                             opening = form.opening, sourceForm = form, sourceOpeningSequence = openingSequence,
                             sourceIsCurrent = { form.owns && form.opening.transitionSequence == transition },
+                            // The step finishes a form already on screen; a lock stops only new in-apps.
+                            ignoresPresentationLock = true,
                             afterShown = {
                                 form.silent = true
                                 form.transferring = true

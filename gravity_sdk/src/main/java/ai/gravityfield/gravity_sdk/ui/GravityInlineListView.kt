@@ -204,12 +204,14 @@ private fun GravityListView(
 
             request?.cancel()
             request = scope.launch(Dispatchers.IO) {
-                val sdk = GravitySDK.awaitInitializedInstance()
+                var sdk = GravitySDK.awaitInitializedInstance()
+                var reloads = 0
                 var pendingImpressions = InlineListImpressions()
                 var loadedVersion: Long? = null
                 var resetVisibleImpressions = false
-                sdk.loadInlineContent(
+                while (!sdk.loadInlineContent(
                     placementVersion = placementVersion,
+                    mayReload = reloads++ < 2,
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         pendingImpressions = InlineListImpressions()
@@ -249,7 +251,7 @@ private fun GravityListView(
                         changeHeight(0.0)
                         if (rules == null) sdk.putInlineListViewCache(groupSelector, it, InlineViewCache(), identity)
                     },
-                )
+                )) sdk = GravitySDK.instance
             }
         }
     }

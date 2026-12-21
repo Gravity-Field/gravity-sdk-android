@@ -244,12 +244,14 @@ private fun GravityView(
 
             request?.cancel()
             request = scope.launch(Dispatchers.IO) {
-                val sdk = GravitySDK.awaitInitializedInstance()
+                var sdk = GravitySDK.awaitInitializedInstance()
+                var reloads = 0
                 var loadedVersion: Long? = null
                 var hasContent = false
                 var visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
-                sdk.loadInlineContent(
+                while (!sdk.loadInlineContent(
                     placementVersion = placementVersion,
+                    mayReload = reloads++ < 2,
                     awaitActive = { view.awaitInlineAttachment() },
                     load = { identity ->
                         visibility = ai.gravityfield.gravity_sdk.models.internal.InlineListImpressions()
@@ -284,7 +286,7 @@ private fun GravityView(
                         changeHeight(InlineLoadedHeight(0.0, isEmpty = true))
                         if (rules == null && placeholderId == null) sdk.putInlineViewCache(selector, it, InlineViewCache(), identity)
                     },
-                )
+                )) sdk = GravitySDK.instance
                 if (hasContent) recreation.notifyInlineLoaded(onLoaded)
             }
         }

@@ -109,12 +109,14 @@ private fun InlineComposePlacement(
     LaunchedEffect(selector, rules, recreation) {
         if (recreation.snapshot() == null) campaign = null
 
-        val sdk = GravitySDK.awaitInitializedInstance()
+        var sdk = GravitySDK.awaitInitializedInstance()
+        var reloads = 0
         withContext(Dispatchers.IO) {
             var loadedVersion: Long? = null
             var hasContent = false
-            sdk.loadInlineContent(
+            while (!sdk.loadInlineContent(
                 placementVersion = placementVersion,
+                mayReload = reloads++ < 2,
                 load = { identity ->
                     loadedVersion = identity.inlineIdentityVersion
                     val saved = recreation.snapshot()?.takeIf { it.version == loadedVersion }
@@ -139,7 +141,7 @@ private fun InlineComposePlacement(
                     isEmpty = true
                     changedHeight = 0.0
                 },
-            )
+            )) sdk = GravitySDK.instance
             if (hasContent) recreation.notifyInlineLoaded { latestOnLoaded?.invoke() }
         }
     }

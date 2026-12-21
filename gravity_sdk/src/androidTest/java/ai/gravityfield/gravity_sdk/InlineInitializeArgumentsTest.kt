@@ -88,9 +88,9 @@ class InlineInitializeArgumentsTest(private val host: String, private val change
                 }
             }
             scenario.recreate()
-            val retained = change == "builder" || change == "anonymous"
+            val retained = change in listOf("builder", "filter", "anonymous")
             val impressions = if (retained) 1 else 2
-            val products = if (retained) 2 else initialProducts + 2
+            val products = if (retained) initialProducts else initialProducts + 2
             if (retained) {
                 compose.onNodeWithText("New 1").assertIsDisplayed()
                 compose.mainClock.advanceTimeBy(1500); Thread.sleep(300); compose.waitForIdle()
