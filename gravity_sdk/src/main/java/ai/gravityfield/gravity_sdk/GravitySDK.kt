@@ -186,6 +186,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -785,7 +786,9 @@ class GravitySDK private constructor(
     internal fun userIdentitySnapshot(): SessionManager.Request = sessions.snapshot()
     internal fun inlineUserIdentitySnapshot(): SessionManager.Request = sessions.inlineSnapshot()
     internal val inlineIdentityVersion: Long get() = sessions.inlineVersion()
+    internal val inlinePlacementVersions: StateFlow<Long> get() = sessions.inlinePlacementVersions
     internal val inlinePlacementVersion: Long get() = sessions.inlinePlacementVersion()
+    internal fun stillNamesDevice(identity: SessionManager.Request) = sessions.stillNamesDevice(identity)
     internal val inlineIsActive: Boolean get() = _instance === this
     internal fun withCurrentUser(
         identity: SessionManager.Request,

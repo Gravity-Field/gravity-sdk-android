@@ -164,8 +164,10 @@ class GravityInlineView @JvmOverloads constructor(
 
     @Composable
     override fun Content() {
+        val placementVersion = inlinePlacementVersion()
+        val firstVersion = remember { placementVersion }
         // Context and rules changes replace the placement, including its request and impression.
-        key(inlineRules, inlinePlaceholderId, inlinePageContext, GravitySDK.instance.inlinePlacementVersion) {
+        key(inlineRules, inlinePlaceholderId, inlinePageContext, placementVersion) {
             val pageContextProvider = remember {
                 PageContextProvider().apply { inlinePageContext?.let(::provide) }
             }
@@ -183,6 +185,8 @@ class GravityInlineView @JvmOverloads constructor(
                 cornerRadiusBottomEnd,
                 loaderLayoutResId,
                 pageContextProvider,
+                placementVersion,
+                reloads = placementVersion != firstVersion,
                 rules = inlineRules,
                 recreation = recreation,
                 // A rebound view reports only the load of its current page, rules and placeholder.
@@ -225,6 +229,8 @@ private fun GravityView(
     cornerRadiusBottomEnd: Float,
     loaderLayoutResId: Int,
     pageContextProvider: PageContextProvider,
+    placementVersion: Long,
+    reloads: Boolean,
     rules: List<RtRule>?,
     recreation: InlineRecreationEntry,
     onLoaded: () -> Unit,
@@ -232,12 +238,12 @@ private fun GravityView(
 ) {
     var result by remember { mutableStateOf(recreation.snapshot()?.response) }
     var pageContext by remember { mutableStateOf(recreation.selection.page) }
-    var isLoading by remember { mutableStateOf(false) }
+    // A placement replaced by a user change shows its loader without waiting for the new request.
+    var isLoading by remember { mutableStateOf(reloads && pageContext != null && recreation.snapshot() == null) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
-    val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(selector, rules, recreation) {
         pageContextProvider.setListener {
             pageContext = it

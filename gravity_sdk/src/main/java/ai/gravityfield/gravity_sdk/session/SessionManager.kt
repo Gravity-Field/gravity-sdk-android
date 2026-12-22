@@ -2,6 +2,7 @@ package ai.gravityfield.gravity_sdk.session
 
 import ai.gravityfield.gravity_sdk.models.User
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.selects.select
 
 internal interface UserIdStorage {
@@ -57,6 +58,7 @@ internal class SessionManager(
     private var onDisk = false
     private var custom: User? = null
     private var initialization: CompletableDeferred<Unit>? = null
+    private var contentInitialization: CompletableDeferred<Unit>? = null
     private var listener: ((String?) -> Unit)? = null
     private var notifiedUid: String? = null
     private var hasPublishedIdentity = false
@@ -68,7 +70,8 @@ internal class SessionManager(
             eventIdentityLocked(), inlineIdentityVersion = inlineIdentity.version)
     }
     fun inlineVersion(): Long = synchronized(lock) { inlineIdentity.version }
-    fun inlinePlacementVersion(): Long = synchronized(lock) { inlineIdentity.placementVersion }
+    val inlinePlacementVersions: StateFlow<Long> get() = inlineIdentity.placementVersion
+    fun inlinePlacementVersion(): Long = synchronized(lock) { inlineIdentity.placementVersion.value }
     /** Observing an anonymous inline owner ends the pending custom-user reinitialization bridge. */
     fun inlineSnapshot(): Request = synchronized(lock) {
         if (custom == null) inlineIdentity.sealAnonymous()
@@ -122,6 +125,11 @@ internal class SessionManager(
     }
 
     fun isCurrent(request: Request): Boolean = synchronized(lock) { current(request) }
+    /** A user change outran the anonymous content request opening the session: its answer names this device. */
+    fun stillNamesDevice(request: Request): Boolean = synchronized(lock) {
+        request.customUser == null && request.generation == generation && !current(request) && uid.isNullOrEmpty() &&
+            initialization != null && initialization === contentInitialization
+    }
     private fun current(request: Request) = request.identityVersion == identityVersion
     fun setUserIdListener(listener: ((String?) -> Unit)?) = synchronized(lock) { this.listener = listener }
     fun cachedUser(): User = synchronized(lock) { User(uid = uid, ses = ses) }
@@ -373,6 +381,7 @@ internal class SessionManager(
                             val gate = if (ses == null) CompletableDeferred<Unit>() else null
                             if (gate != null) {
                                 initialization = gate
+                                if (sendSnapshot) contentInitialization = gate
                             }
                             lease = Lease(User(uid = uid, ses = ses), generation, gate)
                         }

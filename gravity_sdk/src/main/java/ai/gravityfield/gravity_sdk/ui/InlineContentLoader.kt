@@ -7,7 +7,10 @@ import ai.gravityfield.gravity_sdk.GravitySDK
 import ai.gravityfield.gravity_sdk.session.SessionManager
 import ai.gravityfield.gravity_sdk.utils.Logger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -34,12 +37,14 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
         awaitActive()
         if (!currentPlacement()) return finished()
         val identity = inlineUserIdentitySnapshot()
-        val result = try {
-            Result.success(load(identity))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
-            Result.failure(error)
+        val result = outlivingSignIn(identity) {
+            try {
+                Result.success(load(identity))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Result.failure(error)
+            }
         }
         val accepted = withContext(Dispatchers.Main) {
             if (!currentPlacement()) return@withContext null
@@ -70,6 +75,16 @@ internal suspend fun <T> GravitySDK.loadInlineContent(
         if (accepted) return true
         // An old user's result (including an error) says nothing about the current user.
         // Retry without touching the loading state or any content already on screen.
+    }
+}
+
+/** A sign-in replaces the placement, but the first anonymous answer still names this device: only its content is dropped. */
+private suspend fun <T> GravitySDK.outlivingSignIn(identity: SessionManager.Request, load: suspend () -> T): T {
+    val request = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async { load() }
+    try {
+        return request.await()
+    } finally {
+        if (!stillNamesDevice(identity)) request.cancel()
     }
 }
 

@@ -1,5 +1,6 @@
 package ai.gravityfield.gravity_sdk.session
 
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -79,6 +80,41 @@ class InlineInitializeIdentityTest {
         sessions.inlineSnapshot()
         sessions.setUser("first", "session")
         assertNotEquals(first, sessions.snapshot().inlineIdentityVersion)
+    }
+    /** Inline placements observe the anonymous owner while composing; a concurrent change must not fail that composition. */
+    @Test fun aUserChangeDuringTheCompositionThatObservesTheAnonymousOwnerDoesNotConflict() {
+        val changes = listOf<Pair<String, (SessionManager) -> Unit>>(
+            "setUser" to { it.setUser("second", "session") },
+            "resetUser" to { runBlocking { it.resetUser() } },
+            "restoreUserId" to { runBlocking { it.restoreUserId("restored") } },
+        )
+        for ((name, change) in changes) {
+            val sessions = sessions()
+            sessions.setUser("first", "session")
+            sessions.initialize()
+            Snapshot.sendApplyNotifications()
+            val composition = Snapshot.takeMutableSnapshot()
+            try {
+                composition.enter { sessions.inlinePlacementVersion(); sessions.inlineSnapshot() }
+                Thread { change(sessions) }.apply { start(); join() }
+                assertTrue(name, composition.apply().succeeded)
+            } finally { composition.dispose() }
+            assertEquals(name, sessions.inlineVersion(), sessions.inlinePlacementVersion())
+        }
+    }
+    /** A host may initialize the SDK for the first time while its screen with inline placements is composing. */
+    @Test fun aFirstInitializationInsideACompositionIsVisibleToIt() = whileComposing {
+        val created = sessions().also { it.initialize(Any()) }
+        assertEquals(created.inlineVersion(), created.inlinePlacementVersion())
+    }
+    @Test fun aFirstInitializationOnAnotherThreadIsReadableWhileComposing() = whileComposing {
+        lateinit var created: SessionManager
+        Thread { created = sessions().also { it.initialize(Any()) } }.apply { start(); join() }
+        assertEquals(created.inlineVersion(), created.inlinePlacementVersion())
+    }
+    private fun whileComposing(host: () -> Unit) {
+        val composition = Snapshot.takeMutableSnapshot()
+        try { composition.enter(host) } finally { composition.dispose() }
     }
     @Test fun restoringTheCandidateNeverRecyclesAnAnonymousVersion() {
         val sessions = sessions()

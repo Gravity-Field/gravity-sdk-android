@@ -148,8 +148,10 @@ class GravityInlineListView @JvmOverloads constructor(
 
     @Composable
     override fun Content() {
+        val placementVersion = inlinePlacementVersion()
+        val firstVersion = remember { placementVersion }
         // A new rules selection starts a fresh placement without the previous request or content.
-        key(groupSelector, inlineRules, placementPageContext, GravitySDK.instance.inlinePlacementVersion) {
+        key(groupSelector, inlineRules, placementPageContext, placementVersion) {
             val pageContextProvider = remember { PageContextProvider().apply { placementPageContext?.let(::provide) } }
             GravityListView(
                 groupSelector,
@@ -161,6 +163,8 @@ class GravityInlineListView @JvmOverloads constructor(
                 cornerRadiusBottomEnd,
                 loaderLayoutResId,
                 pageContextProvider,
+                placementVersion,
+                reloads = placementVersion != firstVersion,
                 rules = inlineRules,
                 recreation = rememberInlineXmlRecreationState(this@GravityInlineListView, xmlRecreation, xmlRecreationSelection()),
                 resetCachedImpressions = resetCachedImpressions,
@@ -183,6 +187,8 @@ private fun GravityListView(
     cornerRadiusBottomEnd: Float,
     loaderLayoutResId: Int,
     pageContextProvider: PageContextProvider,
+    placementVersion: Long,
+    reloads: Boolean,
     rules: List<RtRule>?,
     recreation: InlineRecreationEntry,
     resetCachedImpressions: Boolean,
@@ -191,13 +197,13 @@ private fun GravityListView(
 ) {
     var items by remember { mutableStateOf(recreation.snapshot()?.let { inlineListItems(it.response) }) }
     var pageContext by remember { mutableStateOf(recreation.selection.page) }
-    var isLoading by remember { mutableStateOf(false) }
+    // A placement replaced by a user change shows its loader without waiting for the new request.
+    var isLoading by remember { mutableStateOf(reloads && pageContext != null && recreation.snapshot() == null) }
     var cardImpressions by remember { mutableStateOf(recreation.listImpressions) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var request: kotlinx.coroutines.Job? by remember { mutableStateOf(null) }
 
-    val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(groupSelector, rules, recreation) {
         pageContextProvider.setListener {
             pageContext = it

@@ -81,10 +81,9 @@ class InlineBatchingDeviceTest {
         server.chooseData = content("obsolete")
         placements()
         compose.waitUntil(10_000) { clock.batcher.pendingCount == 2 }
-        // These independent inline fetches keep their captured POST, while their UI wrappers discard it.
+        // Replaced placements take their requests of the previous user out of the batch.
         compose.runOnIdle { GravitySDK.instance.setUser("replacement", "s") }
-        scheduler.advanceTimeBy(10); scheduler.runCurrent()
-        compose.waitUntil(10_000) { scheduler.runCurrent(); clock.batcher.pendingCount == 2 }
+        compose.waitUntil(10_000) { clock.batcher.pendingCount == 2 }
         compose.onNodeWithText("obsolete-view-slot").assertDoesNotExist()
         compose.onNodeWithText("obsolete-compose-slot").assertDoesNotExist()
         assertTrue(callbacks.none { it is ContentLoadEvent })
@@ -93,6 +92,6 @@ class InlineBatchingDeviceTest {
         compose.waitUntil(10_000) { scheduler.runCurrent(); callbacks.count { it is ContentLoadEvent } >= 2 }
         compose.onNodeWithText("fresh-view-slot").assertExists()
         compose.onNodeWithText("fresh-compose-slot").assertExists()
-        assertEquals(2, server.recorded.count { it.path.endsWith("/choose") })
+        assertEquals("replacement", server.recorded.single { it.path.endsWith("/choose") }.body.getJSONObject("user").getString("custom"))
     }
 }

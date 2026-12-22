@@ -273,6 +273,34 @@ class SessionManagerTest {
         assertEquals(listOf("assigned"), heard)
     }
 
+    /** A placement never cancels an event or a view, and a request waiting for the session names nothing. */
+    @Test(timeout = 10000) fun onlyTheContentRequestOpeningTheSessionStillNamesTheDeviceAfterAUserChange() = runBlocking<Unit> {
+        for (content in listOf(true, false)) for (reset in listOf(false, true)) {
+            val manager = SessionManager(Store())
+            assertNull(manager.getUserId())
+            val first = manager.snapshot()
+            assertFalse("Nothing was sent", manager.stillNamesDevice(first))
+            val answer = CompletableDeferred<User>()
+            val request = launch(start = CoroutineStart.UNDISPATCHED) {
+                manager.execute(first, { it }, deliverAlways = !content, sendSnapshot = content) { answer.await() }
+            }
+            assertFalse("The user did not change", manager.stillNamesDevice(first))
+            manager.setUser("custom", "custom-session")
+            assertEquals(content, manager.stillNamesDevice(first))
+            val custom = manager.snapshot()
+            manager.setUser("next", "custom-session")
+            assertFalse("A custom user names no device", manager.stillNamesDevice(custom))
+            if (reset) {
+                manager.resetUser()
+                assertFalse("Reset forgets the device", manager.stillNamesDevice(first))
+            }
+            answer.complete(User(uid = "server", ses = "session"))
+            request.join()
+            assertFalse("The device is already named", manager.stillNamesDevice(first))
+            assertEquals(if (reset) null else "server", manager.getUserId())
+        }
+    }
+
     @Test(timeout = 10000) fun blankRestoreIsRejectedAndUidIsTrimmed() = runBlocking<Unit> {
         val manager = SessionManager(Store("saved"))
         manager.setUser("custom", "session")

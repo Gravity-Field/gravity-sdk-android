@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -20,6 +21,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import java.util.UUID
+
+/** Read by the parent of every placement: a confirmed user change replaces the placement with its request. */
+@Composable
+internal fun inlinePlacementVersion(): Long = GravitySDK.instance.inlinePlacementVersions.collectAsState().value
 
 internal data class InlineRecreationSelection(val selector: String, val page: PageContext?, val rules: List<RtRule>?, val placeholderId: String? = null)
 /** Content on screen stays usable between a repeated initialize and the following setUser. */

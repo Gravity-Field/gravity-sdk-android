@@ -56,8 +56,9 @@ fun GravityInlineCompose(
     modifier: Modifier, selector: String, pageContext: PageContext,
     loader: (@Composable () -> Unit)?, rules: List<RtRule>? = null, placeholderId: String?,
 ) {
-    key(selector, pageContext, rules, placeholderId, GravitySDK.instance.inlinePlacementVersion) {
-        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId, contentHeight = null, onLoaded = null)
+    val placementVersion = inlinePlacementVersion()
+    key(selector, pageContext, rules, placeholderId, placementVersion) {
+        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId, contentHeight = null, onLoaded = null, placementVersion)
     }
 }
 
@@ -72,8 +73,9 @@ fun GravityInlineCompose(
     loader: (@Composable () -> Unit)?, rules: List<RtRule>? = null, placeholderId: String? = null,
     onLoaded: (() -> Unit)?, contentHeight: Dp? = null,
 ) {
-    key(selector, pageContext, rules, placeholderId, GravitySDK.instance.inlinePlacementVersion) {
-        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId, contentHeight, onLoaded)
+    val placementVersion = inlinePlacementVersion()
+    key(selector, pageContext, rules, placeholderId, placementVersion) {
+        InlineComposePlacement(modifier, selector, pageContext, loader, rules, placeholderId, contentHeight, onLoaded, placementVersion)
     }
 }
 
@@ -93,6 +95,7 @@ private fun InlineComposePlacement(
     placeholderId: String?,
     contentHeight: Dp?,
     onLoaded: (() -> Unit)?,
+    placementVersion: Long,
 ) {
     val latestOnLoaded by rememberUpdatedState(onLoaded)
     val recreation = rememberInlineRecreationState(selector, pageContext, rules, placeholderId)
@@ -105,7 +108,6 @@ private fun InlineComposePlacement(
     }
     var isEmpty by remember { mutableStateOf(recreation.snapshot() != null && restoredContent == null) }
 
-    val placementVersion = GravitySDK.instance.inlinePlacementVersion
     LaunchedEffect(selector, rules, recreation) {
         if (recreation.snapshot() == null) campaign = null
 
