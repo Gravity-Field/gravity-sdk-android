@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.ui.Alignment
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.invisibleToUser
@@ -29,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
@@ -110,12 +112,14 @@ internal fun GravityImage(
             contentScale = contentScale,
         )
         if (isImageLoading) {
+            val themeColor = MaterialTheme.colorScheme.primary
             BoxWithConstraints(Modifier.matchParentSize()) {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center)
                         .size(minOf(36.dp, maxWidth, maxHeight))
                         .semantics { invisibleToUser() },
-                    color = MaterialTheme.colorScheme.primary,
+                    // SDK windows cannot see the app theme and would get the default Material purple.
+                    color = if (themeColor == lightColorScheme().primary) Color(0xFF8A8A8E) else themeColor,
                     strokeWidth = 4.dp,
                 )
             }

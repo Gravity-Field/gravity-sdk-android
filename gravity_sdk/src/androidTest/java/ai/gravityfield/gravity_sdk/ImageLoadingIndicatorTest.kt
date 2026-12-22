@@ -64,6 +64,19 @@ class ImageLoadingIndicatorTest {
         rule.waitUntil(15000) { rule.onAllNodes(progress,true).fetchSemanticsNodes(atLeastOneRootRequired=false).isEmpty() && loaded() }
         screenshot("image-loaded")
     }
+    @Test fun indicatorIsGrayWhereTheAppThemeIsNotVisible() {
+        val element=Element.fromJson(mapOf("type" to "image","src" to (server.url+"/slow8.png?gray="+java.util.UUID.randomUUID()),"style" to emptyMap<String,Any>()))
+        rule.runOnUiThread { rule.activity.actionBar?.hide() }
+        rule.setContent { Box(Modifier.size(320.dp,220.dp).background(Color.White),contentAlignment=Alignment.Center) { GravityImage(element,{}) } }
+        rule.waitUntil(4000) { rule.onAllNodes(progress,true).fetchSemanticsNodes(atLeastOneRootRequired=false).size==1 }
+        rule.mainClock.advanceTimeBy(200); rule.waitForIdle()
+        val image=rule.onNode(progress,true).captureToImage().toPixelMap()
+        var gray=false
+        for(y in 0 until image.height) for(x in 0 until image.width) {
+            val c=image[x,y]; if(kotlin.math.abs(c.red-138/255f)<.04 && kotlin.math.abs(c.green-138/255f)<.04 && kotlin.math.abs(c.blue-142/255f)<.04)gray=true
+        }
+        assertTrue("Without an app theme the indicator is gray",gray)
+    }
     @Test fun automaticHeightKeepsTheLoadedAspectRatio() {
         show(autoHeight=true)
         rule.waitUntil(4000) { rule.onAllNodes(progress,true).fetchSemanticsNodes(atLeastOneRootRequired=false).size==1 }
