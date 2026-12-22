@@ -8,7 +8,6 @@
 - [🚀 Установка](#установка)
 - [⚙️ Инициализация](#инициализация)
 - [🔧 Дополнительные параметры initialize](#дополнительные-параметры-initialize)
-- [🎨 ProductWidgetBuilder — кастомизация продуктов](#productwidgetbuilder--кастомизация-отображения-продуктов)
 - [🧑 Пользователь и настройки](#пользователь-и-настройки)
 - [📄 Отслеживание и события](#отслеживание-и-события)
 - [📈 Взаимодействие](#взаимодействие)
@@ -29,7 +28,7 @@
     - Bottom sheet
     - Полноэкранном режиме
     - Bottom sheet с рядом товаров
-    - Inline — встроенные в верстку view для отображегния контента
+    - Inline — встроенные в верстку view для отображения контента
 - Отправка взаимодействий с контентом и продуктами
 
 ## Установка
@@ -45,7 +44,7 @@ dependencies {
 ## Подключение готового релиза
 
 Скачайте актуальную ветку `main` публичного репозитория
-`Gravity-Field/gravity-sdk-android` (релиз 1.5.0 — коммит `Release 1.5.0`) и скопируйте `gravity_sdk/repository`
+`Gravity-Field/gravity-sdk-android` (релиз 1.6.0 — коммит `Release 1.6.0`) и скопируйте `gravity_sdk/repository`
 в проект приложения под именем `gravity-sdk-repository`.
 
 Добавьте репозиторий в `settings.gradle.kts`:
@@ -64,7 +63,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("ai.gravityfield:gravity-sdk:1.5.0")
+    implementation("ai.gravityfield:gravity-sdk:1.6.0")
 }
 ```
 
@@ -75,13 +74,14 @@ dependencies {
 
 ## Инициализация
 
-Для работы SDK необходимо провести базовую инициализацию, передав Context, а так же параметры `apiKey` и `section`. Их можно найти в личном кабинете.
+Для работы SDK необходимо провести базовую инициализацию, передав Context, а также параметры `apiKey` и `section`. Их можно найти в личном кабинете.
 
 ```kotlin
 GravitySDK.initialize(
   context,
   apiKey = "your-api-key",
   section = "your-section-id",
+  gravityEventCallback = { event -> },
 )
 ```
 
@@ -111,15 +111,23 @@ fun initialize(
   context: Context,
   apiKey: String,
   section: String,
-  gravityEventCallback: GravityEventCallback? = null,
+  gravityEventCallback: GravityEventCallback,
+  gravityContentCallback: GravityContentCallback,
   productViewBuilder: ProductViewBuilder? = null,
   productFilter: ProductFilter? = null,
+  uiSettings: UISettings? = null,
+  logLevel: LogLevel = LogLevel.NONE,
+  inAppPreparation: InAppPreparation? = null,
 )
 ```
 
 - `productViewBuilder` — кастомная отрисовка карточек продуктов
 - `gravityEventCallback` — колбэк, вызываемый при трекинге событий
+- `gravityContentCallback` — колбэк с контентом кампании для приложений, которые рисуют его сами. Вызывается в главном потоке с тем же ответом, что возвращают `trackViewNoShow`, `triggerEventNoShow`, `getContentBySelectorWithDetails` и `getContentByCampaignIdWithDetails`. Если колбэк не нужен, не передавайте этот параметр
 - `productFilter` — фильтр продуктов
+- `uiSettings` — шрифт текстов SDK, например `UISettings(fontResId = R.font.inter)`
+- `logLevel` — уровень логирования SDK. По умолчанию `NONE` — лог выключен
+- `inAppPreparation` — [подготовка in-app перед показом](#подготовка-in-app-перед-показом)
 
 ## Пользователь и настройки
 
@@ -173,8 +181,13 @@ AddToCartEvent(
 
 ```kotlin
 GravitySDK.instance.sendContentEngagement(ContentImpressionEngagement(...))
+GravitySDK.instance.sendContentEngagement(ContentClickEngagement(content, campaign))
 GravitySDK.instance.sendProductEngagement(ProductClickEngagement(...))
 ```
+
+`ContentClickEngagement` — клик по контенту, который приложение отрисовало само. Не отправляйте его для контента, который рисует SDK: такие клики SDK учитывает сам, и клик посчитается дважды.
+
+`ContentEngagement` — `sealed`-класс: если в приложении есть исчерпывающий `when` по нему, добавьте ветку для `ContentClickEngagement`.
 
 ## Получение контента
 
@@ -260,9 +273,21 @@ val view = findViewById<GravityInlineView>(R.id.inlineView)
 view.init(PageContext(...))
 ```
 
+У `GravityInlineView` есть необязательные настройки:
+
+```kotlin
+view.setPlaceholderId("top")                      // какой плейсхолдер кампании показать
+view.setContentHeight(140f)                       // своя высота в dp вместо высоты из кампании
+view.setOnLoadedListener { /* контент загружен */ }
+```
+
+- В разметке плейсхолдер и высота задаются атрибутами `app:gravityPlaceholderId` и `app:gravityContentHeight`, в `GravityInlineCompose` — параметрами `placeholderId`, `contentHeight` и `onLoaded`. Вместе с `contentHeight` в Compose всегда передавайте `onLoaded`: если колбэк не нужен, укажите `onLoaded = null`, иначе код не скомпилируется.
+- Своя высота занята и во время загрузки. Если контента нет, блок сворачивается.
+- При смене пользователя блок загружает контент заново.
+
 Для стабильной работы UI `PageContext` для inline-view должен оставаться неизменным в рамках открытого экрана.
 
-Каждый inline-view содержит кеш контента и позиции скролла, привязанный к паре `selector` + `pageContext` (для списков — `groupSelector` + `pageContext`). Это позволяет переиспользовать view в `RecyclerView` без повторной загрузки при пересоздании view.
+Каждый inline-view содержит кеш контента и позиции скролла, привязанный к паре `selector` + `pageContext` (для списков — `groupSelector` + `pageContext`). Это позволяет переиспользовать view в `RecyclerView` без повторной загрузки при пересоздании view. Кеш не используется, если для view заданы плейсхолдер или правила рекомендаций (`setRules`): тогда при пересоздании view контент загружается заново.
 
 При закрытии экрана необходимо очистить кеш, иначе записи будут накапливаться:
 
@@ -321,16 +346,16 @@ val preparation = InAppPreparation(timeoutMillis = 5_000) { content, campaign ->
 Порядок: `/choose` → существующий синхронный `productFilter` → content-loaded tracking → задержка кампании → `inAppPreparation` → повторная проверка возможности показа → UI и impression-события. Обработчик применяется к автоматическому показу после `trackView`/`triggerEvent`, а также при `open_step`. Получение через `getContentBy*` и inline-виджеты сохраняют прежнее поведение.
 
 - Без обработчика нет ожидания API. Для других кампаний верните исходный `content`.
-- `filteringProducts` сохраняет исходные слоты, порядок, tracking-данные и метаданные; пустой результат возвращает `null`. Пустые блоки в других кампаниях не запрещены.
+- `filteringProducts` сохраняет исходные слоты, порядок, tracking-данные и метаданные; пустой результат возвращает `null`. Кампанию, в которой показывать нечего (например, только пустой блок товаров), SDK пропускает и без обработчика.
 - Таймаут по умолчанию — 5 секунд. Ошибка, таймаут или некорректный timeout (не положительный либо больше часа) пропускают in-app. Используйте отменяемый suspending API; не блокируйте поток. Отмена родительской coroutine распространяется дальше, например при `dispose`.
 - После ожидания проверяются активность Activity, presentation lock и ревизия пользователя. `setUser` и `lockPresentation` инвалидируют ожидающий показ, даже если затем восстановлено прежнее состояние. При навигации внутри одного Activity блокируйте показ через `lockPresentation`. После разблокировки нужен новый view/trigger.
 - Пропущенный in-app не отправляет impression/visible impression; content-loaded сохраняет семантику загрузки. Удалённые слоты не монтируются. В своём builder отправляйте клик через `sendProductEngagement`.
 - Используйте recently purchased без fallback на непокупавшиеся товары. Правила доставки/отмены/возврата проверяет API eligibility. Запрашивайте кандидатов с запасом: SDK не восполняет удалённые товары.
-- Перед запуском проверьте пользователя в `/choose` (отдельное исправление EGO-246). Клиентский статус отзывов должен принадлежать текущему аккаунту.
+- Перед запуском проверьте пользователя в `/choose`. Клиентский статус отзывов должен принадлежать текущему аккаунту.
 
 ## Закрытие in-app из обычного ProductViewBuilder
 
-Публичный `dismissInApp(contentId, completion)` закрывает только показанный SDK in-app с указанным `contentId`: modal, bottom sheet, full screen или snackbar. Inline-реквиджеты не закрываются. Тип и сигнатура `ProductViewBuilder` не меняются.
+Публичный `dismissInApp(contentId, completion)` закрывает только показанный SDK in-app с указанным `contentId`: modal, bottom sheet, full screen, snackbar или tooltip. Inline-контент не закрывается. Тип и сигнатура `ProductViewBuilder` не меняются.
 
 В обработчике кнопки сначала отправьте product click, затем запросите закрытие:
 
