@@ -66,6 +66,7 @@ import ai.gravityfield.gravity_sdk.ui.GravityModalContent
 import ai.gravityfield.gravity_sdk.utils.hasRenderableTooltipElements
 import ai.gravityfield.gravity_sdk.utils.hasRenderableInAppElements
 import ai.gravityfield.gravity_sdk.utils.hasInAppElementsBeforePreparation
+import ai.gravityfield.gravity_sdk.utils.isEmptyOnPurpose
 import ai.gravityfield.gravity_sdk.ui.AnchorRegistration
 import ai.gravityfield.gravity_sdk.ui.AnchorRegistry
 import ai.gravityfield.gravity_sdk.ui.TooltipOverlay
@@ -1552,16 +1553,20 @@ class GravitySDK private constructor(
                 val campaign = result.data.firstOrNull() ?: continue
                 val payload = campaign.payload.firstOrNull() ?: continue
                 val content = payload.contents.firstOrNull { it.step == null } ?: continue
-                if (!content.hasInAppElementsBeforePreparation(inAppPreparation != null)) continue
+                val emptyOnPurpose = payload.campaignId == campaignId.campaignId && payload.isEmptyOnPurpose()
+                if (!emptyOnPurpose && !content.hasInAppElementsBeforePreparation(inAppPreparation != null)) continue
                 val budgetPausedAt = automaticPresentationClockMillis()
                 if (!awaitAutomaticPresentationDelay(delayMillis) { isEligible() }) return
                 // PREPARATION-014 checks age before preparation; ownership remains live afterwards.
                 if (!isAutomaticContentFresh(freshnessStartedAt, automaticPresentationClockMillis(), staleContentTimeoutMillis, delayMillis)) return
-                shown = prepareAndShowBackendContent(
+                shown = if (emptyOnPurpose) countEmptyVariation(activity, content, campaign, reservation) { isEligible() }
+                else prepareAndShowBackendContent(
                     activity, content, campaign, revision,
                     reservation = reservation, contentIds = payload.contents.map { it.contentId }, pageContext = pageContext,
                     isEligible = { isEligible() },
                 )
+                // An inactive screen keeps the empty variation for the next entry instead of opening another campaign.
+                if (emptyOnPurpose && !shown && !withContext(Dispatchers.Main.immediate) { isActivityActive(activity, requireResumed = true) }) return
                 // A rejected candidate's wait must not age the following candidate's fetch.
                 val presentationWait = (automaticPresentationClockMillis() - budgetPausedAt).coerceAtLeast(0L)
                 freshnessStartedAt = if (freshnessStartedAt > Long.MAX_VALUE - presentationWait) Long.MAX_VALUE
@@ -1570,6 +1575,23 @@ class GravitySDK private constructor(
             } finally {
                 if (!shown) presentationGate.cancel(reservation)
             }
+        }
+    }
+
+    /** Counts an empty variation at the step that opens a window; true ends this entry, as a shown window does. */
+    private suspend fun countEmptyVariation(
+        activity: Activity,
+        content: CampaignContent,
+        campaign: Campaign,
+        reservation: InAppPresentationGate.Reservation,
+        isEligible: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.Main.immediate) {
+        // A window would wait for its screen to resume; here only a resumed screen counts.
+        if (!isEligible() || !isActivityActive(activity, requireResumed = true) ||
+            activity.window?.decorView?.isShown != true) return@withContext false
+        presentationGate.present(reservation, listOf(content.contentId)) {
+            !isBlockedByOpenInApp(content, campaign) &&
+                enqueueModalVisibleImpression(content, GravityRepository.instance.userForRequest(user), reservation.campaignId)
         }
     }
 
@@ -1621,9 +1643,9 @@ class GravitySDK private constructor(
         }
     }
 
-    private fun isActivityActive(activity: Activity): Boolean {
+    private fun isActivityActive(activity: Activity, requireResumed: Boolean = inAppPreparation != null): Boolean {
         if (activity.isFinishing || activity.isDestroyed) return false
-        if (inAppPreparation == null) return true
+        if (!requireResumed) return true
         return if (activity is LifecycleOwner) {
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         } else {
@@ -2030,23 +2052,7 @@ class GravitySDK private constructor(
         originalContentId: String = content.contentId,
     ): Boolean {
         if (activity.isFinishing || activity.isDestroyed || activity.window?.decorView !is ViewGroup || !content.hasRenderableInAppElements()) return false
-        // A live window outlasts the gate timeout or WRIMP acknowledgement. Shared
-        // openings may advance to another step, but never mount the same content twice.
-        if (inAppPresentations.contains(content.contentId) ||
-            (opening == null && campaign.payload.firstOrNull()?.campaignId?.let {
-                inAppPresentations.containsCampaign(it)
-            } == true)) return false
-        // One in-app at a time: a new snackbar is skipped while any SDK in-app is open,
-        // a new modal, fullscreen or bottom sheet while another one of those is open.
-        // A visible snackbar does not block them, and next steps are still shown.
-        if (opening == null && (if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) {
-                inAppPresentations.containsAny()
-            } else {
-                inAppPresentations.containsScreenCover()
-            })) {
-            Logger.i(TAG, "In-app already open, skipped content ${content.contentId}")
-            return false
-        }
+        if (isBlockedByOpenInApp(content, campaign, opening)) return false
         val impression = opening ?: modalImpression(content, campaign)
         val host = InAppHost(activity)
         impression.formOriginalContentId = originalContentId
@@ -2062,6 +2068,27 @@ class GravitySDK private constructor(
             DeliveryMethod.TOOLTIP, DeliveryMethod.INLINE, DeliveryMethod.UNKNOWN -> return false
         }
         return true
+    }
+
+    private fun isBlockedByOpenInApp(content: CampaignContent, campaign: Campaign, opening: ModalImpressionSession? = null): Boolean {
+        // A live window outlasts the gate timeout or WRIMP acknowledgement. Shared
+        // openings may advance to another step, but never mount the same content twice.
+        if (inAppPresentations.contains(content.contentId) ||
+            (opening == null && campaign.payload.firstOrNull()?.campaignId?.let {
+                inAppPresentations.containsCampaign(it)
+            } == true)) return true
+        // One in-app at a time: a new snackbar is skipped while any SDK in-app is open,
+        // a new modal, fullscreen or bottom sheet while another one of those is open.
+        // A visible snackbar does not block them, and next steps are still shown.
+        if (opening == null && (if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) {
+                inAppPresentations.containsAny()
+            } else {
+                inAppPresentations.containsScreenCover()
+            })) {
+            Logger.i(TAG, "In-app already open, skipped content ${content.contentId}")
+            return true
+        }
+        return false
     }
 
     private fun showModal(

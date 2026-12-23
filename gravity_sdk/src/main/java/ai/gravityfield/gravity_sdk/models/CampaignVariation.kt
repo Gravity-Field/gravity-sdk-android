@@ -9,20 +9,25 @@ data class CampaignVariation(
     val decisionId: String,
     val contents: List<CampaignContent>
 ) {
+    /** Entries of `contents` in the answer, including malformed ones that [contents] leaves out. */
+    internal var receivedContents = contents.size
+        private set
+
     companion object {
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): CampaignVariation {
+            val received = json["contents"] as List<*>
             return CampaignVariation(
                 campaignId = json["campaignId"] as String,
                 experienceId = json["experienceId"] as String,
                 variationId = json["variationId"] as String,
                 decisionId = json["decisionId"] as String,
-                contents = (json["contents"] as List<*>).mapNotNull { content ->
+                contents = received.mapNotNull { content ->
                     parseResponseUnit("content") {
                         CampaignContent.fromJson(content as Map<String, Any?>)
                     }
                 }
-            )
+            ).also { it.receivedContents = received.size }
         }
     }
 }
