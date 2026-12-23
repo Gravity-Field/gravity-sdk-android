@@ -44,7 +44,7 @@ dependencies {
 ## Подключение готового релиза
 
 Скачайте актуальную ветку `main` публичного репозитория
-`Gravity-Field/gravity-sdk-android` (релиз 1.6.0 — коммит `Release 1.6.0`) и скопируйте `gravity_sdk/repository`
+`Gravity-Field/gravity-sdk-android` (релиз 1.6.1 — коммит `Release 1.6.1`) и скопируйте `gravity_sdk/repository`
 в проект приложения под именем `gravity-sdk-repository`.
 
 Добавьте репозиторий в `settings.gradle.kts`:
@@ -63,7 +63,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("ai.gravityfield:gravity-sdk:1.6.0")
+    implementation("ai.gravityfield:gravity-sdk:1.6.1")
 }
 ```
 

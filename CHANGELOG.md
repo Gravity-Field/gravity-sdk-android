@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- An in-app variation left empty on purpose, such as an A/B test control group, now sends one visible impression, so the campaign's display frequency applies to it. Nothing is shown, and the next campaign is not shown in its place.
+
 ## 1.6.0
 
 - Added `ContentClickEngagement` to report clicks on content rendered by the app (a new subclass of the sealed `ContentEngagement`).
