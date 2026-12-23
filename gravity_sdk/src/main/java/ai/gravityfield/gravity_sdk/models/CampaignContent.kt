@@ -19,6 +19,10 @@ data class CampaignContent(
     @set:JvmSynthetic
     internal var placeholderId: String? = null
 
+    /** `deliveryMethod` arrived as an empty string, and there is no `placeholderId`, not even a damaged one. */
+    internal var hasNoPlace = false
+        private set
+
     internal val inlineVisibleImpression = ai.gravityfield.gravity_sdk.models.internal.InlineVisibleImpressionClaim()
 
     /**
@@ -50,6 +54,7 @@ data class CampaignContent(
                 events = parseEventEntries(json["events"], Event::fromJson)
             ).also { content ->
                 content.placeholderId = json["placeholderId"] as? String
+                content.hasNoPlace = json["deliveryMethod"] == "" && json["placeholderId"] == null
                 if (content.deliveryMethod == DeliveryMethod.SNACK_BAR) {
                     content.variables?.frameUI?.invalidSnackbarDurationType?.let { type ->
                         Logger.e("FrameUI", "Invalid snackbar duration ($type) for content ${content.contentId}; using 4 s", sendToBack = true)

@@ -47,6 +47,16 @@ class EmptyVariationImpressionTest {
         "onVisibleImpression":{"action":"visible_impression"}}"""
     private val text = """{"elements":[{"type":"text","text":"Ready"}]}"""
 
+    // Contents as the real server sends them; [Scene.answered] adds the ID and the events.
+    private val emptyText = """{"deliveryMethod":"bottom_sheet","contentType":"native","custom":{"json":"{}"}}"""
+    private val withoutType = """{"deliveryMethod":"","contentType":"native"}"""
+    private val hookWithText = """{"deliveryMethod":"bottom_sheet","contentType":"native",
+        "variables":{"onVisibleImpression":{"action":"visible_impression"}},
+        "custom":{"json":"{\n  \"onVisibleImpression\": {\n    \"action\": \"visible_impression\"\n  }\n}"}}"""
+    private val drawnByTheHost = """{"deliveryMethod":"modal","contentType":"banner",
+        "variables":{"custom":"json","color_name":"blue"},
+        "custom":{"json":"{\r\n  \"custom\": \"json\",\r\n  \"color_name\": \"blue\"\r\n}"}}"""
+
     @Test fun emptyObjectIsCounted() = counted("{}")
     @Test fun hookWithoutElementsIsCounted() = counted(hookOnly)
     @Test fun frameWithoutElementsIsCounted() = counted(emptyFrame)
@@ -56,11 +66,27 @@ class EmptyVariationImpressionTest {
     @Test fun snackbarIsCounted() = counted(hookOnly, method = "snackbar")
     @Test fun triggerEventIsCounted() = counted(hookOnly, event = true)
     @Test fun preparationIsNotCalled() = counted("{}", preparation = true)
+    @Test fun emptyTextIsCounted() = counted { answered(emptyText) }
+    @Test fun emptyTextIsCountedFromAnEvent() = counted(event = true) { answered(emptyText) }
+    @Test fun missingTypeIsCounted() = counted { answered(withoutType) }
+    @Test fun missingTypeIsCountedFromAnEvent() = counted(event = true) { answered(withoutType) }
+    @Test fun hookWithItsTextIsCounted() = counted { answered(hookWithText) }
+    @Test fun missingVariablesAreCounted() = counted { content("A", null) }
+    @Test fun nullVariablesAreCounted() = counted { content("A", null).put("variables", JSONObject.NULL) }
+    @Test fun nullCustomIsCounted() = counted { answered(emptyText).put("custom", JSONObject.NULL) }
+    @Test fun customWithoutTextIsCounted() = counted { withText(null) }
+    @Test fun nullTextIsCounted() = counted { withText(JSONObject.NULL) }
+    @Test fun blankTextIsCounted() = counted { withText(" \n") }
+    @Test fun emptyTextWithSpacesIsCounted() = counted { withText(" {\r\n\t} ") }
+    @Test fun missingTypeWithEmptyTextIsCounted() = counted(preparation = true) { withText("{}", withoutType) }
 
     /** One request to the URL of the answer, no window, no other callback and no next campaign. */
     private fun counted(variables: String, method: String = "bottom_sheet", event: Boolean = false, preparation: Boolean = false) =
+        counted(event, preparation) { content("A", variables, method) }
+
+    private fun counted(event: Boolean = false, preparation: Boolean = false, answer: Scene.() -> JSONObject) =
         scene(preparation) {
-            contents["A"] = { listOf(content("A", variables, method)) }
+            contents["A"] = { listOf(answer()) }
             campaigns = listOf("A", "B")
             if (event) trigger() else view()
             settle()
@@ -147,7 +173,11 @@ class EmptyVariationImpressionTest {
         assertNotCounted()
     }
 
-    @Test fun openWindowPostponesTheImpression() = scene {
+    @Test fun openWindowPostponesTheImpression() = openWindow { content("A", "{}") }
+    @Test fun openWindowPostponesTheImpressionWithoutType() = openWindow { answered(withoutType) }
+
+    private fun openWindow(answer: Scene.() -> JSONObject) = scene {
+        contents["A"] = { listOf(answer()) }
         campaigns = listOf("B")
         view(); settle()
         assertEquals(1, windows())
@@ -162,7 +192,10 @@ class EmptyVariationImpressionTest {
         assertEquals(wrimpUrl("A", answer = 2), wrimps("A").single())
     }
 
-    @Test fun openSnackbarBlocksOnlyAnEmptySnackbar() = scene {
+    @Test fun openSnackbarBlocksOnlyAnEmptySnackbar() = openSnackbar { content("A", "{}", "modal") }
+    @Test fun openSnackbarDoesNotBlockAMissingType() = openSnackbar { answered(withoutType) }
+
+    private fun openSnackbar(answer: Scene.() -> JSONObject) = scene {
         contents["B"] = { listOf(content("B", """{"frameUI":{"container":{"style":{}},"params":{"duration":3600}},
             "elements":[{"type":"text","text":"Ready"}]}""", "snackbar").put("templateSystemName", "snackbar-1")) }
         campaigns = listOf("B")
@@ -174,7 +207,7 @@ class EmptyVariationImpressionTest {
         assertTrue("/choose A" in requests)
         assertNotCounted()
 
-        contents["A"] = { listOf(content("A", "{}", "modal")) }
+        contents["A"] = { listOf(answer()) }
         view(); settle(); awaitWrimp("A")
         assertEquals(1, windows())
     }
@@ -198,7 +231,6 @@ class EmptyVariationImpressionTest {
     @Test fun unknownElementsAreSkipped() = skipped { listOf(content("A", """{"elements":[{"type":"future"}]}""")) }
     @Test fun damagedElementsAreSkipped() = skipped { listOf(content("A", """{"elements":"damaged"}""")) }
     @Test fun nullElementIsSkipped() = skipped { listOf(content("A", """{"elements":[null]}""")) }
-    @Test fun missingVariablesAreSkipped() = skipped { listOf(content("A", null)) }
     @Test fun unknownVariablesAreSkipped() = skipped { listOf(content("A", """{"elements":[],"host_color":"red"}""")) }
     @Test fun missingUrlIsSkipped() = skipped { listOf(content("A", "{}").put("events", JSONArray())) }
     @Test fun emptyUrlListIsSkipped() = skipped { listOf(content("A", "{}").put("events",
@@ -217,8 +249,31 @@ class EmptyVariationImpressionTest {
     @Test fun laterStepIsSkipped() = skipped { listOf(content("A", "{}"), content("A2", text).put("step", 1)) }
     @Test fun damagedLaterStepIsSkipped() = skipped { listOf(content("A", "{}"), content("A2", text).put("step", 1).put("variables", "damaged")) }
 
+    @Test fun contentDrawnByTheHostIsSkipped() = skipped("s") { listOf(answered(drawnByTheHost)) }
+    @Test fun missingTypeWithSelectorIsSkipped() = skipped("s") { listOf(answered(withoutType)) }
+    @Test fun missingTypeWithDamagedSelectorIsSkipped() = skipped(101) { listOf(answered(withoutType)) }
+    @Test fun missingTypeWithPlaceholderIsSkipped() = skipped { listOf(answered(withoutType).put("placeholderId", "p")) }
+    @Test fun missingTypeWithDamagedPlaceholderIsSkipped() = skipped { listOf(answered(withoutType).put("placeholderId", 101)) }
+    @Test fun missingTypeWithVariablesIsSkipped() = skipped { listOf(answered(withoutType).put("variables", JSONObject())) }
+    @Test fun missingTypeWithTextIsSkipped() = skipped { listOf(withText("""{"a":1}""", withoutType)) }
+    @Test fun missingTypeWithoutUrlIsSkipped() = skipped { listOf(answered(withoutType).put("events", JSONArray())) }
+    @Test fun futureTypeIsSkipped() = skipped { listOf(answered(withoutType).put("deliveryMethod", "future-method")) }
+    @Test fun blankTypeIsSkipped() = skipped { listOf(answered(withoutType).put("deliveryMethod", " ")) }
+    @Test fun nullTypeIsSkipped() = skipped { listOf(answered(withoutType).put("deliveryMethod", JSONObject.NULL)) }
+    @Test fun absentTypeIsSkipped() = skipped { listOf(answered(withoutType).apply { remove("deliveryMethod") }) }
+    @Test fun emptyInlineIsSkipped() = skipped { listOf(answered(emptyText).put("deliveryMethod", "inline")) }
+    @Test fun textForTheHostIsSkipped() = skipped { listOf(withText("""{"a":1}""")) }
+    @Test fun brokenTextIsSkipped() = skipped { listOf(withText("broken")) }
+    @Test fun listTextIsSkipped() = skipped { listOf(withText("[]")) }
+    @Test fun damagedTextIsSkipped() = skipped { listOf(withText(JSONObject())) }
+    @Test fun damagedVariablesAreSkipped() = skipped { listOf(answered(emptyText).put("variables", "damaged")) }
+    @Test fun emptyTextWithoutUrlIsSkipped() = skipped { listOf(answered(emptyText).put("events", JSONArray())) }
+    @Test fun emptyTextWithProductsIsSkipped() = skipped { listOf(answered(emptyText).put("products", JSONObject(
+        """{"strategyId":"s","fallback":false,"slots":[]}"""))) }
+
     /** Nothing says that the variation is empty on purpose: the next campaign is shown, as before. */
-    private fun skipped(answer: Scene.() -> List<JSONObject>) = scene {
+    private fun skipped(selector: Any? = null, answer: Scene.() -> List<JSONObject>) = scene {
+        this.selector = selector
         contents["A"] = answer
         campaigns = listOf("A", "B")
         view(); settle()
@@ -268,6 +323,7 @@ class EmptyVariationImpressionTest {
         @Volatile var delayMillis = 0
         @Volatile var wrimpStatus = 200
         @Volatile var answeredCampaign: String? = null
+        @Volatile var selector: Any? = null
         @Volatile var onChoose: () -> Unit = {}
         val contents = mutableMapOf<String, Scene.() -> List<JSONObject>>(
             "A" to { listOf(content("A", "{}")) }, "B" to { listOf(content("B", text)) },
@@ -287,8 +343,10 @@ class EmptyVariationImpressionTest {
                     requests += "/choose $id"
                     onChoose()
                     val payload = JSONObject().put("campaignId", answeredCampaign ?: id).put("experienceId", "e").put("variationId", "v")
-                        .put("decisionId", "d").put("contents", JSONArray(contents.getValue(id)(this)))
-                    200 to JSONObject().put("data", JSONArray().put(JSONObject().put("payload", JSONArray().put(payload)))).toString()
+                        .put("decisionId", "d").put("testId", "t").put("contents", JSONArray(contents.getValue(id)(this)))
+                    val campaign = JSONObject().put("payload", JSONArray().put(payload))
+                    if (id == "A") campaign.putOpt("selector", selector)
+                    200 to JSONObject().put("data", JSONArray().put(campaign)).toString()
                 }
                 path.startsWith("/engagement/") -> { requests += path; (if ("/A/" in path) wrimpStatus else 200) to "" }
                 else -> 200 to "{}"
@@ -322,6 +380,14 @@ class EmptyVariationImpressionTest {
                 JSONObject().put("type", type).put("urls", JSONArray().put("$url/engagement/$id/$type?answer=${answers.get()}"))
             }))
             .apply { if (variables != null) put("variables", JSONObject(variables)) }
+
+        /** Content of campaign A with the events of the real server. */
+        fun answered(json: String) = JSONObject(json).put("contentId", "A").put("events",
+            JSONArray(listOf("visible_impression", "click", "follow_url", "follow_deeplink", "request_push").map { type ->
+                val path = if (type == "visible_impression") type else "click"
+                JSONObject().put("type", type).put("urls", JSONArray().put("$url/engagement/A/$path?answer=${answers.get()}"))
+            }))
+        fun withText(text: Any?, json: String = emptyText) = answered(json).put("custom", JSONObject().putOpt("json", text))
 
         fun wrimpUrl(id: String, answer: Int) = "/engagement/$id/visible_impression?answer=$answer"
         fun wrimps(id: String) = requests.filter { it.startsWith("/engagement/$id/visible_impression") }

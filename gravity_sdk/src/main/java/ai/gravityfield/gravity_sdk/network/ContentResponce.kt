@@ -34,7 +34,7 @@ data class Campaign(
                 selector = json["selector"] as? String,
                 payload = (json["payload"] as List<*>).mapNotNull { variation ->
                     parseResponseUnit("variation") {
-                        CampaignVariation.fromJson(variation as Map<String, Any?>)
+                        CampaignVariation.fromJson(variation as Map<String, Any?>).also { it.hasSelector = json["selector"] != null }
                     }
                 }
             )

@@ -13,6 +13,9 @@ data class CampaignVariation(
     internal var receivedContents = contents.size
         private set
 
+    /** The campaign of this answer has a `selector`, even a damaged one. */
+    internal var hasSelector = false
+
     companion object {
         @Suppress("UNCHECKED_CAST")
         fun fromJson(json: Map<String, Any?>): CampaignVariation {
